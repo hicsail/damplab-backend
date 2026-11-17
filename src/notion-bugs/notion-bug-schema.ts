@@ -40,6 +40,39 @@ export const P = {
 
 export const REQUIRED_PROPERTIES: readonly string[] = Object.freeze(Object.values(P));
 
+/**
+ * The Notion property type(s) Canvas reads or writes for each column. A column of another type
+ * reads silently as empty, so `npm run notion:check` compares these. Occurrences may be a number
+ * or a formula (the mapper handles both).
+ */
+export const EXPECTED_PROPERTY_TYPES: Record<string, readonly string[]> = Object.freeze({
+  [P.name]: ['title'],
+  [P.type]: ['select'],
+  [P.status]: ['status'],
+  [P.importance]: ['select'],
+  [P.area]: ['select'],
+  [P.subArea]: ['multi_select'],
+  [P.owner]: ['people'],
+  [P.reporter]: ['rich_text'],
+  [P.reporterEmail]: ['email'],
+  [P.reporterRole]: ['select'],
+  [P.researchGroup]: ['multi_select'],
+  [P.epic]: ['rich_text'],
+  [P.userStory]: ['rich_text'],
+  [P.canvasEnv]: ['select'],
+  [P.canvasVer]: ['rich_text'],
+  [P.canvasUrl]: ['url'],
+  [P.occurrences]: ['number', 'formula'],
+  [P.parent]: ['relation'],
+  [P.subItems]: ['relation'],
+  [P.sourceBugId]: ['rich_text'],
+  [P.reportedOn]: ['date'],
+  [P.closedOn]: ['date'],
+  [P.startedOn]: ['date'],
+  [P.files]: ['files'],
+  [P.clickupLink]: ['url']
+});
+
 export const STATUS_NAMES: Record<BugStatus, string> = {
   [BugStatus.OPEN]: 'Open',
   [BugStatus.ON_HOLD]: 'On hold',

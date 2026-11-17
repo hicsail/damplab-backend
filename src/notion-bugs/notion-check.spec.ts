@@ -1,0 +1,146 @@
+import { NotionApiError } from './notion.client';
+import { explainNotionError, formatNotionCheck, PROBE_TITLE, runNotionCheck } from './notion-check';
+import { readNotionBugSettings } from './notion-bug-settings';
+import { EXPECTED_PROPERTY_TYPES, REQUIRED_PROPERTIES } from './notion-bug-schema';
+
+const settings = readNotionBugSettings({ apiToken: 't', dataSourceId: 'ds1', canvasEnv: 'Staging' });
+const allProps = Object.fromEntries(REQUIRED_PROPERTIES.map((p) => [p, { type: EXPECTED_PROPERTY_TYPES[p][0] }]));
+
+function fakeClient(over: Partial<Record<string, jest.Mock>> = {}): any {
+  return {
+    getMe: jest.fn(async () => ({ name: 'Canvas', bot: { workspace_name: 'DAMP Lab', workspace_limits: { max_file_upload_size_in_bytes: 5242880 } } })),
+    getDataSource: jest.fn(async () => ({ title: [{ plain_text: '🐞 Bug Triage (Testing)' }], properties: allProps })),
+    request: jest.fn(async () => ({ results: [] })),
+    createPage: jest.fn(async () => ({ id: 'probe1' })),
+    createComment: jest.fn(async () => ({ id: 'c1' })),
+    updatePage: jest.fn(async () => ({})),
+    ...over
+  };
+}
+
+describe('runNotionCheck', () => {
+  it('reports every fact and probes writes, then trashes the probe row', async () => {
+    const client = fakeClient();
+    const r = await runNotionCheck(client, settings, { probeWrites: true });
+    expect(r).toMatchObject({
+      configured: true,
+      reachable: true,
+      botName: 'Canvas',
+      workspaceName: 'DAMP Lab',
+      dataSourceTitle: '🐞 Bug Triage (Testing)',
+      canRead: true,
+      canInsert: true,
+      canComment: true,
+      maxUploadBytes: 5242880,
+      missingProperties: [],
+      errors: [],
+      probedWrites: true
+    });
+    const created = client.createPage.mock.calls[0][0];
+    expect(created.parent).toEqual({ type: 'data_source_id', data_source_id: 'ds1' });
+    expect(created.properties.Name.title[0].text.content).toBe(PROBE_TITLE);
+    expect(created.properties['Canvas Env']).toEqual({ select: { name: 'Staging' } });
+    expect(client.updatePage).toHaveBeenCalledWith('probe1', { in_trash: true });
+  });
+
+  it('writes nothing when probeWrites is false (D4)', async () => {
+    const client = fakeClient();
+    const r = await runNotionCheck(client, settings, { probeWrites: false });
+    expect(client.createPage).not.toHaveBeenCalled();
+    expect(r).toMatchObject({ canRead: true, canInsert: false, canComment: false, probedWrites: false, errors: [] });
+  });
+
+  it('names a missing env var and calls nothing', async () => {
+    const client = fakeClient();
+    const r = await runNotionCheck(client, readNotionBugSettings({ apiToken: 't' }), { probeWrites: true });
+    expect(r.configured).toBe(false);
+    expect(r.errors[0]).toContain('NOTION_BUG_DATA_SOURCE_ID');
+    expect(client.getMe).not.toHaveBeenCalled();
+  });
+
+  it('names columns the database lacks, e.g. Importance still called Severity', async () => {
+    const props = { ...allProps } as any;
+    delete props.Importance;
+    props.Severity = { type: 'select' };
+    const r = await runNotionCheck(fakeClient({ getDataSource: jest.fn(async () => ({ title: [], properties: props })) }), settings, { probeWrites: false });
+    expect(r.missingProperties).toEqual(['Importance']);
+    expect(r.errors.join(' ')).toContain('Importance');
+  });
+
+  it('reports a column whose Notion type is not what Canvas reads, e.g. Status as select', async () => {
+    const props = { ...allProps, Status: { type: 'select' } } as any;
+    const r = await runNotionCheck(fakeClient({ getDataSource: jest.fn(async () => ({ title: [], properties: props })) }), settings, { probeWrites: false });
+    expect(r.missingProperties).toEqual([]);
+    expect(r.errors).toHaveLength(1);
+    expect(r.errors[0]).toMatch(/Column Status is type select.*expected status/);
+  });
+
+  it('accepts either a number or a formula for Occurrences', async () => {
+    const props = { ...allProps, Occurrences: { type: 'number' } } as any;
+    const r = await runNotionCheck(fakeClient({ getDataSource: jest.fn(async () => ({ title: [], properties: props })) }), settings, { probeWrites: false });
+    expect(r.errors).toEqual([]);
+  });
+
+  it('explains 401, 404 and 403 plainly', async () => {
+    const r401 = await runNotionCheck(
+      fakeClient({
+        getMe: jest.fn(async () => {
+          throw new NotionApiError(401, 'unauthorized', 'API token is invalid.');
+        })
+      }),
+      settings,
+      { probeWrites: true }
+    );
+    expect(r401.reachable).toBe(false);
+    expect(r401.errors[0]).toMatch(/rejected the token.*401.*NOTION_API_TOKEN/);
+    const r404 = await runNotionCheck(
+      fakeClient({
+        getDataSource: jest.fn(async () => {
+          throw new NotionApiError(404, 'object_not_found', 'x');
+        })
+      }),
+      settings,
+      { probeWrites: true }
+    );
+    expect(r404.errors[0]).toMatch(/404.*Connect the integration/);
+    const r403 = await runNotionCheck(
+      fakeClient({
+        createComment: jest.fn(async () => {
+          throw new NotionApiError(403, 'restricted_resource', 'x');
+        })
+      }),
+      settings,
+      { probeWrites: true }
+    );
+    expect(r403).toMatchObject({ canInsert: true, canComment: false });
+    expect(r403.errors[0]).toMatch(/refused commenting.*403/);
+  });
+
+  it('formats a readable report', () => {
+    const lines = formatNotionCheck({
+      configured: true,
+      reachable: true,
+      botName: 'Canvas',
+      workspaceName: 'DAMP Lab',
+      dataSourceTitle: 'Bug Triage',
+      canRead: true,
+      canInsert: false,
+      canComment: false,
+      maxUploadBytes: 5242880,
+      missingProperties: [],
+      errors: [],
+      probedWrites: false
+    });
+    expect(lines).toEqual([
+      'Bot: Canvas (DAMP Lab)',
+      'Data source: Bug Triage',
+      'Read: ok',
+      'Create a row: skipped (--read-only)',
+      'Comment: skipped (--read-only)',
+      'Upload limit: 5.0 MB',
+      'Missing properties: none',
+      'All checks passed.'
+    ]);
+    expect(explainNotionError(new Error('boom'), 'reading')).toBe('Unexpected error while reading: boom');
+  });
+});
