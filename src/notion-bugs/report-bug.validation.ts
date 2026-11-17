@@ -27,6 +27,8 @@ export interface NormalizedReport {
 }
 
 const DETAIL_MAX = 10000;
+/** Notion's limit for a URL property. */
+const CANVAS_URL_MAX = 2000;
 const bad = (message: string): never => {
   throw new BadRequestException(message);
 };
@@ -52,6 +54,7 @@ export function normalizeReportInput(input: ReportBugInputLike, options: { areas
   if (!details.summary) bad('Brief summary is required.');
 
   const canvasUrl: string | null = String(input.canvasUrl ?? '').trim() || null;
+  if (canvasUrl && canvasUrl.length > CANVAS_URL_MAX) bad(`Canvas Link/URL must be ${CANVAS_URL_MAX} characters or fewer.`);
   if (canvasUrl) {
     try {
       const u = new URL(canvasUrl);

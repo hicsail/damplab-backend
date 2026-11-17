@@ -43,6 +43,12 @@ describe('normalizeReportInput (R2)', () => {
   ])('refuses %s', (_label, patch, message) => {
     expect(() => normalizeReportInput({ ...base, ...(patch as any) }, options)).toThrow(new BadRequestException(message));
   });
+  it('caps the link at 2000 characters, the Notion URL limit (F7)', () => {
+    const long = `https://canvas.damplab.org/?q=${'a'.repeat(2000)}`;
+    expect(() => normalizeReportInput({ ...base, canvasUrl: long }, options)).toThrow(new BadRequestException('Canvas Link/URL must be 2000 characters or fewer.'));
+    const ok = `https://canvas.damplab.org/${'a'.repeat(1970)}`;
+    expect(normalizeReportInput({ ...base, canvasUrl: ok }, options).canvasUrl).toBe(ok);
+  });
   it('accepts no link at all', () => {
     expect(normalizeReportInput({ ...base, canvasUrl: '' }, options).canvasUrl).toBeNull();
   });
