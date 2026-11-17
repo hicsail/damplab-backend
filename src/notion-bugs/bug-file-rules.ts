@@ -13,8 +13,10 @@ const mb = (n: number): string => `${(n / (1024 * 1024)).toFixed(1)} MB`;
 
 export function fileProblem(file: { filename: string; size: number }, maxBytes: number): string | null {
   const name = String(file.filename ?? '');
-  const dot = name.lastIndexOf('.');
-  const ext = dot >= 0 ? name.slice(dot).toLowerCase() : '';
+  // Windows ignores trailing dots and spaces, so "x.exe." is still x.exe.
+  const bare = name.replace(/[.\s]+$/, '');
+  const dot = bare.lastIndexOf('.');
+  const ext = dot >= 0 ? bare.slice(dot).toLowerCase() : '';
   if (BLOCKED_EXTENSIONS.includes(ext)) return `${name}: ${ext} files are not allowed.`;
   if (!(file.size > 0)) return `${name} is empty.`;
   if (file.size > maxBytes) return `${name} is larger than ${mb(maxBytes)}.`;
