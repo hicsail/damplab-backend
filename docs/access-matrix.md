@@ -139,7 +139,7 @@ that is the only coupling between grouping and permission.
 
 | Section | Buttons |
 |---|---|
-| **Client Tools** | Jobs, Order Services, Catalog, Book Inventory, Learning Hub, Announcements, Bugs, Bug Backlog, DAMP Lab Website |
+| **Client Tools** | Jobs, Order Services, Catalog, Book Inventory, Learning Hub, Announcements, Bugs, DAMP Lab Website |
 | *(Announcements here is the read-only feed at `/announcements`, `announcements:read` — baseline. The editor is "Edit Announcements" under Admin Operational Tools, `announcements:write`.)* | |
 | **Technician Tools** | Staff submit job, My Bench |
 | **Operational Tools** | Inventory Availability, Inventory Schedule |
@@ -148,10 +148,7 @@ that is the only coupling between grouping and permission.
 
 Two deliberate oddities, both consequences of the topical grouping:
 
-- *Client Tools* contains **Book Inventory** and **Bug Backlog**, which the matrix
-  restricts above Client. Both are ungated today, so restricting them is a genuine
-  narrowing of access clients currently have — the one place "nothing is revoked"
-  does not hold.
+- *Client Tools* contains **Book Inventory**, which the matrix restricts above Client. It is ungated today, so restricting it is a genuine narrowing of access clients currently have — the one place "nothing is revoked" does not hold. (Bug Backlog was the other until it merged into /bugs, whose rows are scoped server-side.)
 - *Technician Tools* contains **Staff submit job**, which the matrix gave to
   Equipment Users and **not** Technicians (Q7) until 2026-09-18. It is Administrator
   only now; a technician sees the section without that button.
@@ -168,7 +165,7 @@ Two deliberate oddities, both consequences of the topical grouping:
 | Canvas | Order Services *(homepage button only — the product is still Canvas)* | `/canvas` |
 | Services Catalog | Catalog | `/services-catalog` |
 | DAMPLab Site | DAMP Lab Website | external |
-| — | Bug Backlog *(new homepage button)* | `/backlog` |
+| — | Bug Backlog *(added in Phase 1; removed by notion-bug-tracking — /backlog redirects to /bugs)* | `/backlog` |
 
 Routes are unchanged; only labels move. Each rename must land in three places —
 the homepage button, `AppBreadcrumbs`' `STATIC` map, and the page's own heading.
