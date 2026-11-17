@@ -10,18 +10,34 @@ export interface NotionBlock {
 }
 export type DetailsShape = Partial<Record<DetailKey, string>>;
 
+/**
+ * Text a person wrote is text, not Markdown (F4, F18): neutralise the characters that make links,
+ * images, emphasis, raw HTML, and a heading or list at the start of a line. Only the links and
+ * annotations Notion itself marked up are rendered as Markdown.
+ */
+export function escapeMarkdown(s: string): string {
+  return String(s)
+    .replace(/[\\`*_[\]<>~]/g, '\\$&')
+    .replace(/^([ \t]*)([#+=-])/gm, '$1\\$2');
+}
+
 export function richTextToMarkdown(rt: any[] = []): string {
   return rt
     .map((t) => {
-      let s: string = t?.plain_text ?? t?.text?.content ?? '';
-      if (!s) return '';
+      const raw: string = t?.plain_text ?? t?.text?.content ?? '';
+      if (!raw) return '';
       const a = t?.annotations ?? {};
-      if (a.code) s = `\`${s}\``;
+      let s = a.code ? raw : escapeMarkdown(raw);
+      if (a.code) {
+        const longest = Math.max(0, ...(raw.match(/`+/g) ?? []).map((r) => r.length));
+        const fence = '`'.repeat(longest + 1);
+        s = longest ? `${fence} ${raw} ${fence}` : `${fence}${raw}${fence}`;
+      }
       if (a.bold) s = `**${s}**`;
       if (a.italic) s = `_${s}_`;
       if (a.strikethrough) s = `~~${s}~~`;
       const href = t?.href ?? t?.text?.link?.url;
-      if (href) s = `[${s}](${href})`;
+      if (href) s = `[${s}](${String(href).replace(/\)/g, '%29')})`;
       return s;
     })
     .join('');
@@ -75,7 +91,7 @@ export function blocksToMarkdown(blocks: NotionBlock[], depth = 0): string {
         break;
       case 'image': {
         const url = fileUrl(v);
-        out.push(url ? `![${plain(v.caption) || 'image'}](${url})` : '_[image]_');
+        out.push(url ? `![${escapeMarkdown(plain(v.caption)) || 'image'}](${url})` : '_[image]_');
         break;
       }
       case 'file':
@@ -83,7 +99,7 @@ export function blocksToMarkdown(blocks: NotionBlock[], depth = 0): string {
       case 'video':
       case 'audio': {
         const url = fileUrl(v);
-        const name = v.name || plain(v.caption) || block.type;
+        const name = escapeMarkdown(v.name || plain(v.caption) || block.type);
         out.push(url ? `[${name}](${url})` : `_[${block.type}]_`);
         break;
       }
