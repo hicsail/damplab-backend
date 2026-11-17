@@ -84,6 +84,10 @@ export class BugReport {
   @Field(() => String, { nullable: true, description: 'Notion page id once the row exists' })
   notionPageId?: string | null;
 
+  /** Held while a Notion insert for this report is in flight; stops two inserts making two rows. Not in GraphQL. */
+  @Prop({ type: Date, required: false, default: null })
+  notionClaimedAt?: Date | null;
+
   /** Set when BUG_RESOLVED was sent; a report is notified at most once (R10). */
   @Prop({ type: Date, required: false, default: null })
   closedNotifiedAt?: Date | null;

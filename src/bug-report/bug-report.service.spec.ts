@@ -79,6 +79,22 @@ describe('BugReportService — Notion intake fields', () => {
     expect(calls.claim.u.$set.closedNotifiedAt).toBeInstanceOf(Date);
   });
 
+  it('claims a Notion insert only while unlinked and unclaimed (or the claim is over 2 minutes old)', async () => {
+    const { service, calls } = harness();
+    await service.claimNotionInsert('64a000000000000000000001');
+    expect(calls.claim.q._id).toBe('64a000000000000000000001');
+    expect(calls.claim.q.notionPageId).toBeNull();
+    expect(calls.claim.q.$or[0]).toEqual({ notionClaimedAt: null });
+    expect(Date.now() - calls.claim.q.$or[1].notionClaimedAt.$lt.getTime()).toBeGreaterThanOrEqual(2 * 60 * 1000 - 50);
+    expect(calls.claim.u.$set.notionClaimedAt).toBeInstanceOf(Date);
+  });
+
+  it('releases the claim by unsetting it', async () => {
+    const { service, calls } = harness();
+    await service.releaseNotionClaim('a');
+    expect(calls.update.u).toEqual({ $unset: { notionClaimedAt: '' } });
+  });
+
   it('ignores Source Bug IDs that are not Mongo ids', async () => {
     const { service, calls } = harness();
     await service.findByIds(['not-an-id', '64a000000000000000000001']);

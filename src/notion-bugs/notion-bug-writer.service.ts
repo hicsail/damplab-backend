@@ -51,10 +51,21 @@ export class NotionBugWriterService {
   async createRow(report: BugReport): Promise<string | null> {
     if (!this.settings.configured) return null;
     const id = String((report as any)._id);
+    if (!(await this.reports.claimNotionInsert(id))) {
+      this.logger.warn(`Bug report ${id} is already in Notion or has an insert in flight; not creating a row.`);
+      return null;
+    }
+    return this.insertClaimed(report);
+  }
+
+  /** The claim on this report is held. Releases it only when no row was created. */
+  private async insertClaimed(report: BugReport): Promise<string | null> {
+    const id = String((report as any)._id);
+    let page: any;
     try {
       const schema = await this.bugs.schemaInfo();
       const type = report.type ?? BugType.BUG;
-      const page = await this.client.createPage({
+      page = await this.client.createPage({
         parent: { type: 'data_source_id', data_source_id: this.settings.dataSourceId },
         properties: buildRowProperties(
           {
@@ -87,13 +98,22 @@ export class NotionBugWriterService {
           report.userAgent
         )
       });
-      await this.reports.setNotionPageId(id, normalizeNotionId(page.id));
-      this.bugs.invalidateList();
-      return page.id;
     } catch (err: any) {
       this.logger.warn(`Could not create the Notion row for bug report ${id}: ${err?.message}`);
+      await this.reports.releaseNotionClaim(id).catch(() => undefined);
       return null;
     }
+    // The row exists from here on. Keep the claim so nothing creates a second one.
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      try {
+        await this.reports.setNotionPageId(id, normalizeNotionId(page.id));
+        this.bugs.invalidateList();
+        return page.id;
+      } catch (err: any) {
+        this.logger.error(`Notion row ${page.id} was created for bug report ${id} but linking it failed (attempt ${attempt}): ${err?.message}`);
+      }
+    }
+    return null;
   }
 
   private async ownReport(bugId: string, user: User): Promise<BugReport> {
@@ -171,7 +191,10 @@ export class NotionBugWriterService {
       await this.reports.setNotionPageId(reportId, normalizeNotionId(pageId));
       this.bugs.invalidateList();
     } else {
-      pageId = await this.createRow(report);
+      if (!(await this.reports.claimNotionInsert(reportId))) {
+        throw new ServiceUnavailableException('A Notion insert for this report is already in progress, try again shortly.');
+      }
+      pageId = await this.insertClaimed(report);
       if (!pageId) throw new ServiceUnavailableException('Notion did not accept the row; try again later.');
     }
     await this.pushFiles(reportId, report.attachments ?? []);

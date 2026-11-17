@@ -66,9 +66,18 @@ function harness(over: { report?: any; rowEnv?: string; isMine?: boolean; staff?
       scope: { isMine: over.isMine ?? true, viaParent: false }
     }))
   };
+  let claimed = false;
   const reports: any = {
     createReport: jest.fn(async () => report),
     findById: jest.fn(async () => report),
+    claimNotionInsert: jest.fn(async () => {
+      if (claimed) return null;
+      claimed = true;
+      return report;
+    }),
+    releaseNotionClaim: jest.fn(async () => {
+      claimed = false;
+    }),
     setNotionPageId: jest.fn(async (_id: string, pageId: string) => {
       report.notionPageId = pageId;
     }),
@@ -137,6 +146,42 @@ describe('attachments (D7)', () => {
     h.report.notionPageId = 'page-1';
     await h.writer.addAttachments('r1', [{ filename: 'a.png', key: 'bugs/r1/attachments/uuid-a.png', contentType: 'image/png', size: 2 }], reporter);
     expect(h.client.updatePage).not.toHaveBeenCalled();
+  });
+});
+
+describe('Notion insert claim', () => {
+  it('lets only one of two concurrent retries create the row', async () => {
+    const { writer, client } = harness();
+    const results = await Promise.allSettled([writer.retry('r1'), writer.retry('r1')]);
+    expect(client.createPage).toHaveBeenCalledTimes(1);
+    const refused = results.find((r) => r.status === 'rejected') as PromiseRejectedResult;
+    expect(refused.reason).toBeInstanceOf(ServiceUnavailableException);
+    expect(refused.reason.message).toBe('A Notion insert for this report is already in progress, try again shortly.');
+  });
+  it('refuses intake creation while a claim is held', async () => {
+    const { writer, client, reports } = harness();
+    await reports.claimNotionInsert('r1');
+    await expect(writer.createRow({ ...savedReport } as any)).resolves.toBeNull();
+    expect(client.createPage).not.toHaveBeenCalled();
+  });
+  it('releases the claim when createPage fails', async () => {
+    const { writer, reports } = harness({
+      createPage: jest.fn(async () => {
+        throw new Error('down');
+      })
+    });
+    await expect(writer.createRow({ ...savedReport } as any)).resolves.toBeNull();
+    expect(reports.releaseNotionClaim).toHaveBeenCalledWith('r1');
+  });
+  it('keeps the claim, logs the page id and retries the link once when the row was created but linking failed', async () => {
+    const { writer, reports, bugs } = harness();
+    reports.setNotionPageId.mockRejectedValue(new Error('mongo down'));
+    const errorSpy = jest.spyOn((writer as any).logger, 'error').mockImplementation(() => undefined);
+    await expect(writer.createRow({ ...savedReport } as any)).resolves.toBeNull();
+    expect(reports.setNotionPageId).toHaveBeenCalledTimes(2);
+    expect(errorSpy.mock.calls[0][0]).toContain('page-1');
+    expect(reports.releaseNotionClaim).not.toHaveBeenCalled();
+    expect(bugs.invalidateList).not.toHaveBeenCalled();
   });
 });
 

@@ -12,6 +12,8 @@ export interface ReporterIdentity {
   role: string;
 }
 
+export const NOTION_CLAIM_TTL_MS = 2 * 60 * 1000;
+
 const escapeRegex = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 @Injectable()
@@ -130,5 +132,22 @@ export class BugReportService {
   /** Atomically marks the report notified; null when another tick or instance already did (R10). */
   async claimClosedNotification(id: string): Promise<BugReport | null> {
     return this.bugReportModel.findOneAndUpdate({ _id: id, closedNotifiedAt: null }, { $set: { closedNotifiedAt: new Date() } }, { new: true }).exec();
+  }
+
+  /**
+   * Takes the right to insert this report's Notion row, atomically. Null when it is already linked or another
+   * insert holds a claim younger than NOTION_CLAIM_TTL_MS (an older claim is treated as abandoned).
+   */
+  async claimNotionInsert(id: string): Promise<BugReport | null> {
+    if (!isValidObjectId(id)) return null;
+    const now = new Date();
+    const stale = new Date(now.getTime() - NOTION_CLAIM_TTL_MS);
+    return this.bugReportModel
+      .findOneAndUpdate({ _id: id, notionPageId: null, $or: [{ notionClaimedAt: null }, { notionClaimedAt: { $lt: stale } }] }, { $set: { notionClaimedAt: now } }, { new: true })
+      .exec();
+  }
+
+  async releaseNotionClaim(id: string): Promise<void> {
+    await this.bugReportModel.updateOne({ _id: id }, { $unset: { notionClaimedAt: '' } }).exec();
   }
 }
