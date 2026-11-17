@@ -128,6 +128,12 @@ export function richTextChunks(value: string, max = 2000): any[] {
   return out;
 }
 
+const LAB_DATE = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit' });
+/** `YYYY-MM-DD` for the calendar day in the lab's timezone, so an evening report is not stamped tomorrow. */
+export function labCalendarDate(d: Date): string {
+  return LAB_DATE.format(d);
+}
+
 /** The intake columns of R3. Nothing else is written — not the deprecated, staff or relation columns. */
 export function buildRowProperties(r: RowInput, opts: { occurrencesType: string | null }): Record<string, unknown> {
   const props: Record<string, unknown> = {
@@ -136,7 +142,7 @@ export function buildRowProperties(r: RowInput, opts: { occurrencesType: string 
     [P.importance]: { select: { name: IMPORTANCE_NAMES[r.importance] } },
     [P.status]: { status: { name: STATUS_NAMES[BugStatus.OPEN] } },
     [P.canvasEnv]: { select: { name: CANVAS_ENV_NAMES[r.env] } },
-    [P.reportedOn]: { date: { start: r.reportedOn.toISOString().slice(0, 10) } },
+    [P.reportedOn]: { date: { start: labCalendarDate(r.reportedOn) } },
     [P.sourceBugId]: { rich_text: richTextChunks(r.sourceBugId) },
     [P.subArea]: { multi_select: r.subAreas.map((name) => ({ name })) }
   };

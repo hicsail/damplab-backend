@@ -94,6 +94,13 @@ describe('writing a row (R3)', () => {
     sourceBugId: '64a0'
   };
 
+  it('stamps Reported on with the calendar date in Boston, not UTC (F16)', () => {
+    const on = (iso: string): any => (buildRowProperties({ ...input, reportedOn: new Date(iso) }, { occurrencesType: 'number' }) as any)['Reported on'].date.start;
+    expect(on('2026-11-10T01:30:00Z')).toBe('2026-11-09'); // 8:30 pm EST on the 9th
+    expect(on('2026-07-10T02:30:00Z')).toBe('2026-07-09'); // 10:30 pm EDT on the 9th
+    expect(on('2026-11-09T15:00:00Z')).toBe('2026-11-09');
+  });
+
   it('writes the intake columns and nothing else', () => {
     const props = buildRowProperties(input, { occurrencesType: 'number' });
     expect(Object.keys(props).sort()).toEqual(
