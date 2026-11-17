@@ -4,6 +4,8 @@ import { NotionBugWriterService } from './notion-bug-writer.service';
 import { readNotionBugSettings } from './notion-bug-settings';
 import { BugType, CanvasEnv } from './notion-bugs.enums';
 import { pageToRow } from './notion-bug.mapper';
+import { NotionApiError } from './notion.client';
+import { NotionBugsService } from './notion-bugs.service';
 
 const settings = readNotionBugSettings({ apiToken: 't', dataSourceId: 'ds-1', canvasEnv: 'Prod' });
 const reporter = { sub: 's1', email: 'pat@bu.edu', name: 'Pat', realm_access: { roles: [] } } as any;
@@ -60,6 +62,8 @@ function harness(over: { report?: any; rowEnv?: string; isMine?: boolean; staff?
     schemaInfo: jest.fn(async () => ({ areas: ['Invoicing'], subAreas: [], researchGroups: [], occurrencesType: 'number', title: null })),
     maxUploadBytes: jest.fn(async () => 5 * 1024 * 1024),
     invalidateList: jest.fn(),
+    // the real masking rule, so the spec cannot drift from it
+    hideNotionError: (err: unknown, user: any) => (NotionBugsService.prototype as any).hideNotionError.call({ logger: { warn: jest.fn() } }, err, user),
     rowForUser: jest.fn(async () => ({
       row: row(over.rowEnv ?? 'Prod'),
       viewer: { staff: !!over.staff, env: CanvasEnv.PROD, myReportIds: new Set(['r1']) },
@@ -263,6 +267,24 @@ describe('comments (R6, R8)', () => {
     await expect(writer.addComment('page-1', 'x'.repeat(10001), [], reporter)).rejects.toThrow('Comment is too long (10,000 character limit).');
     await expect(writer.addComment('page-1', 'x', ['a', 'b', 'c', 'd'], reporter)).rejects.toThrow('At most 3 files per comment.');
     await expect(writer.addComment('page-1', 'x', ['bugs/comments/other/uuid-a.png'], reporter)).rejects.toBeInstanceOf(ForbiddenException);
+  });
+
+  describe('Notion failures on the comment write path (F23)', () => {
+    const key = 'bugs/comments/page1/0f8fad5b-d9cb-469f-a165-70867728950e-a.png';
+    const raw = 'Could not find page with ID 1234 (restricted_resource)';
+    for (const call of ['createComment', 'uploadFile'] as const) {
+      it(`hides the raw Notion text from a client when ${call} rejects, and keeps it for staff`, async () => {
+        const h = harness();
+        h.client[call].mockRejectedValue(new NotionApiError(404, 'object_not_found', raw));
+        const err = await h.writer.addComment('page-1', 'hi', [key], reporter).catch((e: any) => e);
+        expect(err).toBeInstanceOf(ServiceUnavailableException);
+        expect(String(err.message)).not.toMatch(/Could not find|restricted_resource|1234/);
+
+        const s = harness({ staff: true });
+        s.client[call].mockRejectedValue(new NotionApiError(404, 'object_not_found', raw));
+        await expect(s.writer.addComment('page-1', 'hi', [key], { ...reporter, realm_access: { roles: ['technician'] } })).rejects.toThrow(/Could not find page/);
+      });
+    }
   });
 
   it('issues comment upload URLs under the row prefix, at most 3', async () => {

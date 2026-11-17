@@ -229,16 +229,18 @@ export class NotionBugWriterService {
     for (const key of keys) {
       const obj = await this.attachments.getObject(key);
       if (obj.bytes.length > limit) throw new BadRequestException(`${fileNameFromKey(key)} is too large for Notion.`);
-      uploadIds.push(await this.client.uploadFile(fileNameFromKey(key).slice(0, NOTION_FILE_NAME_MAX), obj.contentType, obj.bytes));
+      uploadIds.push(await this.client.uploadFile(fileNameFromKey(key).slice(0, NOTION_FILE_NAME_MAX), obj.contentType, obj.bytes).catch((err: unknown) => this.bugs.hideNotionError(err, user)));
     }
     // Attribution from the verified token, never from client input (R8).
     const author = (user?.name || user?.preferred_username || user?.email || 'Canvas user').slice(0, 100);
-    const created = await this.client.createComment({
-      parent: { page_id: row.id },
-      rich_text: richTextChunks(text),
-      display_name: { type: 'custom', custom: { name: author } },
-      ...(uploadIds.length ? { attachments: uploadIds.map((file_upload_id) => ({ type: 'file_upload', file_upload_id })) } : {})
-    });
+    const created = await this.client
+      .createComment({
+        parent: { page_id: row.id },
+        rich_text: richTextChunks(text),
+        display_name: { type: 'custom', custom: { name: author } },
+        ...(uploadIds.length ? { attachments: uploadIds.map((file_upload_id) => ({ type: 'file_upload', file_upload_id })) } : {})
+      })
+      .catch((err: unknown) => this.bugs.hideNotionError(err, user));
     const files = await Promise.all(keys.map(async (key) => ({ name: fileNameFromKey(key), url: (await this.attachments.createPresignedDownload(key)) ?? '' })));
     return { id: String(created?.id ?? ''), author, text, createdAt: new Date(created?.created_time ?? Date.now()), files };
   }
