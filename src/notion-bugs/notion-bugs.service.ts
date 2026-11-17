@@ -1,0 +1,170 @@
+import { ForbiddenException, Inject, Injectable, Logger } from '@nestjs/common';
+import { BugReport } from '../bug-report/bug-report.model';
+import { BugReportService } from '../bug-report/bug-report.service';
+import { User } from '../auth/user.interface';
+import { NotionApiError, NotionClient } from './notion.client';
+import { NOTION_BUG_SETTINGS, NotionBugSettings } from './notion-bug-settings';
+import { DEFAULT_AREAS, DEFAULT_SUB_AREAS, normalizeNotionId, P } from './notion-bug-schema';
+import { commentToBugComment, NotionBugRow, pageToRow, richTextToPlain } from './notion-bug.mapper';
+import { blocksToMarkdown, NotionBlock, parseDetails } from './notion-blocks-markdown';
+import { BugViewer, isBugStaff, isMineRow, NOT_VISIBLE, RowScope, scopeRows, toBugItem } from './bug-visibility';
+import { effectiveMaxBytes } from './bug-file-rules';
+import { runNotionCheck } from './notion-check';
+import { BugFormOptions, BugItem, BugItemDetail, BugTrackerStatus } from './notion-bugs.dto';
+
+export interface BugSchemaInfo {
+  title: string | null;
+  areas: string[];
+  subAreas: string[];
+  researchGroups: string[];
+  occurrencesType: string | null;
+}
+
+const SCHEMA_TTL_MS = 5 * 60 * 1000;
+const LIMIT_TTL_MS = 10 * 60 * 1000;
+const BLOCK_FETCH_BUDGET = 25;
+
+/** Reads from the Notion Bug Triage data source, scoped to the caller (R4). Never writes. */
+@Injectable()
+export class NotionBugsService {
+  private readonly logger = new Logger(NotionBugsService.name);
+  private listCache: { at: number; rows: NotionBugRow[] } | null = null;
+  private schemaCache: { at: number; value: BugSchemaInfo } | null = null;
+  private limitCache: { at: number; bytes: number } | null = null;
+
+  constructor(private readonly client: NotionClient, @Inject(NOTION_BUG_SETTINGS) readonly settings: NotionBugSettings, private readonly reports: BugReportService) {}
+
+  invalidateList(): void {
+    this.listCache = null;
+  }
+
+  async listRows(): Promise<NotionBugRow[]> {
+    if (!this.settings.configured) return [];
+    if (this.listCache && Date.now() - this.listCache.at < this.settings.listCacheSeconds * 1000) return this.listCache.rows;
+    const pages = await this.client.queryAll(this.settings.dataSourceId as string, { sorts: [{ timestamp: 'created_time', direction: 'descending' }] });
+    const rows = pages.map(pageToRow);
+    this.listCache = { at: Date.now(), rows };
+    return rows;
+  }
+
+  async schemaInfo(): Promise<BugSchemaInfo> {
+    if (!this.settings.configured) return { title: null, areas: [...DEFAULT_AREAS], subAreas: [...DEFAULT_SUB_AREAS], researchGroups: [], occurrencesType: 'number' };
+    if (this.schemaCache && Date.now() - this.schemaCache.at < SCHEMA_TTL_MS) return this.schemaCache.value;
+    const ds = await this.client.getDataSource(this.settings.dataSourceId as string);
+    const props = ds?.properties ?? {};
+    const options = (name: string): string[] => (props[name]?.select?.options ?? props[name]?.multi_select?.options ?? []).map((o: any) => o?.name).filter(Boolean);
+    const value: BugSchemaInfo = {
+      title: richTextToPlain(ds?.title) || null,
+      areas: options(P.area),
+      subAreas: options(P.subArea),
+      researchGroups: options(P.researchGroup),
+      occurrencesType: props[P.occurrences]?.type ?? null
+    };
+    this.schemaCache = { at: Date.now(), value };
+    return value;
+  }
+
+  async maxUploadBytes(): Promise<number> {
+    if (!this.settings.configured) return effectiveMaxBytes(null);
+    if (this.limitCache && Date.now() - this.limitCache.at < LIMIT_TTL_MS) return this.limitCache.bytes;
+    let bytes = effectiveMaxBytes(null);
+    try {
+      const me = await this.client.getMe();
+      bytes = effectiveMaxBytes(me?.bot?.workspace_limits?.max_file_upload_size_in_bytes);
+    } catch (err: any) {
+      this.logger.warn(`Could not read the Notion upload limit: ${err?.message}`);
+    }
+    this.limitCache = { at: Date.now(), bytes };
+    return bytes;
+  }
+
+  async viewerFor(user: User): Promise<BugViewer> {
+    const ids = await this.reports.findIdsForReporter(user?.sub, user?.email);
+    return { staff: isBugStaff(user), env: this.settings.env, myReportIds: new Set(ids) };
+  }
+
+  async listForUser(user: User): Promise<BugItem[]> {
+    if (!this.settings.configured) return [];
+    const [viewer, rows] = await Promise.all([this.viewerFor(user), this.listRows()]);
+    const scoped = scopeRows(rows, viewer);
+    const ownEnvIds = scoped.filter((s) => s.row.canvasEnv === viewer.env && s.row.sourceBugId).map((s) => s.row.sourceBugId as string);
+    const summaries = await this.reports.summariesByIds(ownEnvIds);
+    return scoped.map((s) => toBugItem(s.row, viewer, s, (s.row.canvasEnv === viewer.env && s.row.sourceBugId && summaries.get(s.row.sourceBugId)) || null));
+  }
+
+  /** One row, fresh from Notion, if the caller may see it. Missing, foreign and hidden all look the same (D8). */
+  async rowForUser(id: string, user: User): Promise<{ row: NotionBugRow; viewer: BugViewer; scope: RowScope }> {
+    if (!this.settings.configured) throw new ForbiddenException(NOT_VISIBLE);
+    let page: any;
+    try {
+      page = await this.client.getPage(id);
+    } catch (err) {
+      if (err instanceof NotionApiError && [400, 404].includes(err.status)) throw new ForbiddenException(NOT_VISIBLE);
+      throw err;
+    }
+    const row = pageToRow(page);
+    if (row.inTrash || !row.dataSourceId || normalizeNotionId(row.dataSourceId) !== normalizeNotionId(this.settings.dataSourceId as string)) {
+      throw new ForbiddenException(NOT_VISIBLE);
+    }
+    const viewer = await this.viewerFor(user);
+    const isMine = isMineRow(row, viewer);
+    let viaParent = false;
+    if (!isMine && !viewer.staff) {
+      const rows = await this.listRows();
+      viaParent = rows.some((r) => r.parentId && normalizeNotionId(r.parentId) === normalizeNotionId(row.id) && isMineRow(r, viewer));
+    }
+    if (!viewer.staff && !isMine && !viaParent) throw new ForbiddenException(NOT_VISIBLE);
+    return { row, viewer, scope: { isMine, viaParent } };
+  }
+
+  private async readBlocks(blockId: string, budget: { left: number }): Promise<NotionBlock[]> {
+    const blocks: NotionBlock[] = await this.client.listBlockChildren(blockId);
+    for (const b of blocks) {
+      if (b.has_children && budget.left > 0 && b.type !== 'child_page' && b.type !== 'child_database') {
+        budget.left--;
+        b.children = await this.readBlocks(String(b.id), budget);
+      }
+    }
+    return blocks;
+  }
+
+  /** R8: body, files and comments fetched live, never cached (Notion file URLs expire). */
+  async detailForUser(id: string, user: User): Promise<BugItemDetail> {
+    const { row, viewer, scope } = await this.rowForUser(id, user);
+    const [blocks, comments] = await Promise.all([this.readBlocks(row.id, { left: BLOCK_FETCH_BUDGET }), this.client.listComments(row.id)]);
+    const bodyMarkdown = blocksToMarkdown(blocks);
+    const details = parseDetails(bodyMarkdown);
+    return {
+      item: toBugItem(row, viewer, scope, details.summary ?? null),
+      bodyMarkdown,
+      details,
+      files: row.files,
+      comments: comments.map(commentToBugComment)
+    };
+  }
+
+  async formOptions(): Promise<BugFormOptions> {
+    const [schema, maxUploadBytes] = await Promise.all([this.schemaInfo(), this.maxUploadBytes()]);
+    return { areas: schema.areas, subAreas: schema.subAreas, researchGroups: schema.researchGroups, maxUploadBytes, canvasEnv: this.settings.env };
+  }
+
+  async status(probeWrites: boolean): Promise<BugTrackerStatus> {
+    const r = await runNotionCheck(this.client, this.settings, { probeWrites });
+    return {
+      configured: r.configured,
+      reachable: r.reachable,
+      botName: r.botName,
+      dataSourceTitle: r.dataSourceTitle,
+      canRead: r.canRead,
+      canInsert: r.canInsert,
+      canComment: r.canComment,
+      maxUploadBytes: r.maxUploadBytes,
+      missingProperties: r.missingProperties,
+      error: r.errors.join(' ') || null
+    };
+  }
+
+  pendingNotion(): Promise<BugReport[]> {
+    return this.reports.findPendingNotion();
+  }
+}

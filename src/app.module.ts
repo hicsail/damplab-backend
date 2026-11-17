@@ -24,6 +24,7 @@ import { AnnouncementModule } from './announcements/announcement.module';
 import { TrainingModule } from './training/training.module';
 import { TemplateModule } from './template/template.module';
 import { BugReportModule } from './bug-report/bug-report.module';
+import { NotionBugsModule } from './notion-bugs/notion-bugs.module';
 import { CustomerManagementModule } from './customer-management/customer-management.module';
 import { CustomerProfileModule } from './customer-profile/customer-profile.module';
 import { ActivityModule } from './activity/activity.module';
@@ -85,6 +86,7 @@ import { AclidModule } from './aclid/aclid.module';
     TrainingModule,
     TemplateModule,
     BugReportModule,
+    NotionBugsModule,
     CustomerManagementModule,
     CustomerProfileModule,
     ActivityModule,

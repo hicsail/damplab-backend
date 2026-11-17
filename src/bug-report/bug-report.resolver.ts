@@ -6,6 +6,8 @@ import { BugReportService } from './bug-report.service';
 import { AuthRolesGuard } from '../auth/auth.guard';
 import { CurrentUser } from '../auth/user.decorator';
 import { User } from '../auth/user.interface';
+import { RequirePermission } from '../auth/permissions/permissions.decorator';
+import { Permission } from '../auth/permissions/permission.enum';
 import { BugReportAttachmentsService } from './bug-report-attachments.service';
 
 @Resolver(() => BugReport)
@@ -16,8 +18,9 @@ export class BugReportResolver {
   constructor(private readonly bugReportService: BugReportService, private readonly bugReportAttachmentsService: BugReportAttachmentsService) {}
 
   @Query(() => BugReportsResult, {
-    description: 'List all bug reports, optionally filtered by search text and reporter.'
+    description: 'Staff: raw bug reports saved in Canvas (carries reporter email).'
   })
+  @RequirePermission(Permission.BugBacklogView)
   async bugReports(@Args('filter', { type: () => BugReportsFilterInput, nullable: true }) filter?: BugReportsFilterInput | null): Promise<BugReportsResult> {
     const bugs = await this.bugReportService.findAll(filter ?? undefined);
 
@@ -63,6 +66,7 @@ export class BugReportResolver {
     nullable: true,
     description: 'Fetch a single bug report by ID.'
   })
+  @RequirePermission(Permission.BugBacklogView)
   async bugReportById(@Args('id', { type: () => ID }) id: string): Promise<BugReport | null> {
     return this.bugReportService.findById(id);
   }

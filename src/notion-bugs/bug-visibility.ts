@@ -5,6 +5,7 @@ import { AccessTier, deriveAccessTier, TIER_LABEL, TIER_ROLE } from '../auth/rol
 import { CanvasEnv } from './notion-bugs.enums';
 import { CANVAS_ENV_NAMES, normalizeNotionId } from './notion-bug-schema';
 import { NotionBugRow } from './notion-bug.mapper';
+import type { BugItem } from './notion-bugs.dto';
 
 export interface BugViewer {
   staff: boolean;
@@ -62,4 +63,39 @@ export function commentAccess(row: NotionBugRow, viewer: BugViewer, scope: RowSc
 
 export function commentKeyPrefix(pageId: string): string {
   return `bugs/comments/${normalizeNotionId(pageId)}/`;
+}
+
+export function toBugItem(row: NotionBugRow, viewer: BugViewer, scope: RowScope, summary: string | null): BugItem {
+  const access = commentAccess(row, viewer, scope);
+  return {
+    id: row.id,
+    name: row.name,
+    type: row.type,
+    status: row.status,
+    importance: row.importance,
+    area: row.area,
+    subAreas: row.subAreas,
+    owners: row.owners,
+    reporterName: row.reporterName,
+    reporterRole: row.reporterRole,
+    researchGroups: row.researchGroups,
+    epic: row.epic,
+    userStory: row.userStory,
+    canvasEnv: row.canvasEnv,
+    canvasVersion: row.canvasVersion,
+    canvasUrl: row.canvasUrl,
+    occurrences: row.occurrences,
+    parentId: row.parentId,
+    subItemIds: row.subItemIds,
+    sourceBugId: row.sourceBugId,
+    reportedOn: row.reportedOn,
+    closedOn: row.closedOn,
+    updatedAt: row.updatedAt,
+    notionUrl: viewer.staff ? row.url : null,
+    clickupUrl: viewer.staff ? row.clickupUrl : null,
+    isMine: scope.isMine,
+    canComment: access.canComment,
+    commentBlockedReason: access.reason,
+    summary
+  };
 }

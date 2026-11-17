@@ -8,6 +8,6 @@ import { BugReportAttachmentsService } from './bug-report-attachments.service';
 @Module({
   imports: [MongooseModule.forFeature([{ name: BugReport.name, schema: BugReportSchema }])],
   providers: [BugReportService, BugReportResolver, BugReportAttachmentsService],
-  exports: [BugReportService]
+  exports: [BugReportService, BugReportAttachmentsService]
 })
 export class BugReportModule {}
