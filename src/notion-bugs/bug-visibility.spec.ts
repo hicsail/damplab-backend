@@ -1,7 +1,7 @@
 /* eslint-disable @typescript-eslint/explicit-function-return-type -- test doubles */
 import { pageToRow } from './notion-bug.mapper';
 import { CanvasEnv } from './notion-bugs.enums';
-import { commentAccess, commentKeyPrefix, isBugStaff, reportBelongsTo, reporterTierLabel, scopeRows, tierLabelHoldsBacklogView } from './bug-visibility';
+import { commentAccess, commentKeyPrefix, isBugStaff, reportBelongsTo, reporterTierLabel, scopeRows, tierLabelHoldsBacklogView, toBugItem } from './bug-visibility';
 
 const row = (id: string, env: string | null, sourceBugId: string | null, parentId: string | null = null) =>
   pageToRow({
@@ -34,6 +34,29 @@ describe('row scoping (R4)', () => {
   });
   it('shows staff everything', () => {
     expect(scopeRows(rows, staff)).toHaveLength(5);
+  });
+});
+
+describe('toBugItem hides other people from non-staff (F11)', () => {
+  const full = pageToRow({
+    id: 'parent-1',
+    last_edited_time: '2026-11-10T00:00:00Z',
+    parent: { data_source_id: 'ds' },
+    properties: {
+      Reporter: { type: 'rich_text', rich_text: [{ plain_text: 'Dana Other' }] },
+      'Reporter Role': { type: 'select', select: { name: 'Technician' } },
+      'Research Group': { type: 'multi_select', multi_select: [{ name: 'DAMP' }] }
+    }
+  });
+  it('nulls reporter name, role and research groups on a viaParent row for a client', () => {
+    const item = toBugItem(full, client, { isMine: false, viaParent: true }, null);
+    expect(item).toMatchObject({ reporterName: null, reporterRole: null, researchGroups: [] });
+  });
+  it("keeps them on the caller's own row", () => {
+    expect(toBugItem(full, client, { isMine: true, viaParent: false }, null)).toMatchObject({ reporterName: 'Dana Other', reporterRole: 'Technician', researchGroups: ['DAMP'] });
+  });
+  it('leaves staff unchanged', () => {
+    expect(toBugItem(full, staff, { isMine: false, viaParent: false }, null)).toMatchObject({ reporterName: 'Dana Other', reporterRole: 'Technician', researchGroups: ['DAMP'] });
   });
 });
 

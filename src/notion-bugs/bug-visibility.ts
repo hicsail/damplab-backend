@@ -67,6 +67,8 @@ export function commentKeyPrefix(pageId: string): string {
 
 export function toBugItem(row: NotionBugRow, viewer: BugViewer, scope: RowScope, summary: string | null): BugItem {
   const access = commentAccess(row, viewer, scope);
+  // Someone else's name and tier never reach a non-staff caller; that includes the parent a report was merged into.
+  const others = !viewer.staff && !scope.isMine;
   return {
     id: row.id,
     name: row.name,
@@ -76,9 +78,9 @@ export function toBugItem(row: NotionBugRow, viewer: BugViewer, scope: RowScope,
     area: row.area,
     subAreas: row.subAreas,
     owners: row.owners,
-    reporterName: row.reporterName,
-    reporterRole: row.reporterRole,
-    researchGroups: row.researchGroups,
+    reporterName: others ? null : row.reporterName,
+    reporterRole: others ? null : row.reporterRole,
+    researchGroups: others ? [] : row.researchGroups,
     epic: row.epic,
     userStory: row.userStory,
     canvasEnv: row.canvasEnv,
