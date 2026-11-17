@@ -97,11 +97,6 @@ export const EVENT_RECIPIENT_MAP: Record<string, EventRecipientConfig> = {
   EQUIPMENT_BOOKING_DECLINED: {
     recipients: [RecipientRole.JOB_OWNER],
     emailWorthy: true
-  },
-  // Bug tracking. Recipient is resolved from the BugReport, not via roles.
-  BUG_DEPLOYED_TO_STAGING: {
-    recipients: [],
-    emailWorthy: true
   }
 };
 

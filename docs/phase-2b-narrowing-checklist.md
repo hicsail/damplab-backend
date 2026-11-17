@@ -170,7 +170,7 @@ purely so one line could read it.
 
 | File | Open | Proposed |
 |---|---|---|
-| `clickup/clickup.resolver.ts` | `backlogCards`, `backlogCard`, `backlogAvailable`, `addBacklogComment` | `bugbacklog:view`. Already does its own staff check at `:26-27`; re-point it. **This is a genuine narrowing** — the backlog is ungated for clients today. |
+| `clickup/clickup.resolver.ts` *(removed 2026-11, notion-bug-tracking)* | — | Superseded: the backlog moved to Notion; `notion-bugs/notion-bugs.resolver.ts` scopes rows server-side. |
 | `bug-report/bug-report.resolver.ts` | 6 | `createBugReport` + attachment mutations **KEEP OPEN** (`bugs:report` is baseline). `bugReports`, `bugReportById` → staff. |
 | `comment/comment.resolver.ts` | 7 | **KEEP OPEN** — `commentsByJobId` already filters by staffness (`:50`), and customers comment on their own jobs. |
 | `booking/booking.resolver.ts` | `createBooking`, `myBookings`, `cancelBooking` | `inventory:book`. Already staff/owner-checked inline at `:17-18`, `:29`, `:81`. **Genuine narrowing** — booking is ungated today. |
@@ -207,7 +207,7 @@ Verified against the tree, resolver by resolver:
 | `/protocol-map` | `protocol-library:read` | class-level `@Roles(DamplabStaff)` on the protocol-map resolver; `stations` |
 | `/stations` | `lab-layout:read` | class-level `@Roles(DamplabStaff)` on the station resolver — `stations`, `createStation`, `updateStation`, `deleteStation` |
 | `/edit` + 8 sub-routes | `catalog-editor:read` | the service / bundle / category / inventory **mutations** (`categories`, `inventoryItems`, `sowPresetSections` are already open) |
-| `/backlog` | `bugbacklog:view` | none, and the inline check at `clickup.resolver.ts:26-27` does **not** have the same effect — it redacts the ClickUp deep link, it does not gate the queries. The backlog is deliberately readable by any authenticated user (testathon participants follow up on bugs they filed). Only the redaction was re-pointed, to `bugbacklog:view`. Gating the queries would be a genuine narrowing and is not done. |
+| `/backlog` | `bugbacklog:view` | Superseded by notion-bug-tracking: /backlog redirects to /bugs, whose rows are scoped server-side (own reports, or everything with bugbacklog:view). |
 | `/book-inventory` | `inventory:book` | none — `createBooking`, `myBookings`, `activeInventoryItems` are open |
 
 The rule for each row: replace `@Roles(Role.DamplabStaff)` with
@@ -256,7 +256,7 @@ permissions gives the codebase two disagreeing definitions of "staff".
 |---|---|
 | `sow/sow-access.ts:17-18` | The big one — `comment.resolver.ts:50` and `sow.resolver.ts:135,161` depend on it. |
 | `booking/booking.resolver.ts:17-18` | |
-| `clickup/clickup.resolver.ts:26-27` | |
+| `clickup/clickup.resolver.ts:26-27` *(removed)* | |
 | `invoice/invoice.resolver.ts:23-24`, `invoice/invoice.service.ts:35-36` | |
 | `job/job.resolver.ts:78, 104, 368, 402, 443, 607, 620` | Seven. `:104` maps to `JobVersionAuthorRole`, which is an *audit* label — think before making it permission-derived. |
 | `comment/comment.service.ts:190` | Takes `isStaff` as a parameter; callers change, not this. |

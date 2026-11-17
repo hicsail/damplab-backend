@@ -7,14 +7,13 @@ import { AuthRolesGuard } from '../auth/auth.guard';
 import { CurrentUser } from '../auth/user.decorator';
 import { User } from '../auth/user.interface';
 import { BugReportAttachmentsService } from './bug-report-attachments.service';
-import { BugTriageNotifier } from './bug-triage-notifier.service';
 
 @Resolver(() => BugReport)
 @UseGuards(AuthRolesGuard)
 export class BugReportResolver {
   private readonly logger = new Logger(BugReportResolver.name);
 
-  constructor(private readonly bugReportService: BugReportService, private readonly bugReportAttachmentsService: BugReportAttachmentsService, private readonly triageNotifier: BugTriageNotifier) {}
+  constructor(private readonly bugReportService: BugReportService, private readonly bugReportAttachmentsService: BugReportAttachmentsService) {}
 
   @Query(() => BugReportsResult, {
     description: 'List all bug reports, optionally filtered by search text and reporter.'
@@ -76,9 +75,6 @@ export class BugReportResolver {
     const reporterEmail = user.email || null;
     this.logger.log(`Creating bug report from ${reporterEmail ?? reporterName ?? 'unknown user'}`);
     const created = await this.bugReportService.create(input, reporterName, reporterEmail);
-    // Hand off to n8n triage. Fire-and-forget by design — a slow or failing
-    // automation must never surface as an error to someone reporting a bug.
-    this.triageNotifier.notify(created);
     return created;
   }
 

@@ -37,7 +37,6 @@ import { UsageBillingModule } from './usage-billing/usage-billing.module';
 import { ApiKeyModule } from './api-key/api-key.module';
 import { StationModule } from './station/station.module';
 import { ProtocolMapModule } from './protocol-map/protocol-map.module';
-import { ClickUpModule } from './clickup/clickup.module';
 import { NotificationModule } from './notification/notification.module';
 import { SecureDnaModule } from './securedna/securedna.module';
 import { AclidModule } from './aclid/aclid.module';
@@ -99,7 +98,6 @@ import { AclidModule } from './aclid/aclid.module';
     ApiKeyModule,
     StationModule,
     ProtocolMapModule,
-    ClickUpModule,
     NotificationModule,
     SecureDnaModule,
     AclidModule
