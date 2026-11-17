@@ -1,6 +1,6 @@
 import { buildBodyBlocks } from './notion-bug.mapper';
 import { BugType } from './notion-bugs.enums';
-import { blocksToMarkdown, parseDetails } from './notion-blocks-markdown';
+import { blocksToMarkdown, escapeMarkdown, parseDetails, unescapeMarkdown } from './notion-blocks-markdown';
 
 const rt = (s: string, extra: any = {}): any[] => [{ plain_text: s, annotations: {}, ...extra }];
 const b = (type: string, body: any, more: any = {}): any => ({ type, [type]: body, ...more });
@@ -89,5 +89,13 @@ describe('reporter-written text survives the round trip as text (F4, F18)', () =
   it('still renders links and annotations Notion itself marked up', () => {
     const md = blocksToMarkdown([b('paragraph', { rich_text: [{ plain_text: 'docs', annotations: { bold: true }, href: 'https://notion.so/x' }] })]);
     expect(md).toBe('[**docs**](https://notion.so/x)');
+  });
+});
+
+describe('unescapeMarkdown (F24)', () => {
+  it('undoes escapeMarkdown for text of any shape', () => {
+    for (const t of ['my_file [x]', 'a\\b `c` *d* <e> ~f~', '# head\n- item\n+ plus\n= eq', '  - indented', 'plain']) {
+      expect(unescapeMarkdown(escapeMarkdown(t))).toBe(t);
+    }
   });
 });

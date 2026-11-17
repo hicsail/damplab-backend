@@ -105,6 +105,24 @@ describe('NotionBugsService reads', () => {
     expect(c.listComments).toHaveBeenCalledTimes(2); // never cached
   });
 
+  it('gives the detail the same plain-text summary as the list, so the Apollo cache never flips it (F24)', async () => {
+    const { service, client: c, reports } = harness();
+    reports.summariesByIds.mockImplementation(async (ids: string[]) => new Map(ids.map((i) => [i, 'my_file [x]'])));
+    const [listed] = await service.listForUser(client);
+    c.listBlockChildren.mockResolvedValue([
+      { type: 'heading_2', heading_2: { rich_text: rt('Brief summary') } },
+      { type: 'paragraph', paragraph: { rich_text: rt('my_file [x]') } }
+    ]);
+    const mine = await service.detailForUser('p-mine', client);
+    expect(mine.item.summary).toBe('my_file [x]');
+    expect(mine.item.summary).toBe(listed.summary);
+    expect(mine.details.summary).toBe('my\\_file \\[x\\]'); // details stay escaped Markdown
+
+    // a Notion-only row (no report in this Canvas) is unescaped, never returned with backslashes
+    const prod = await service.detailForUser('p-prod', staff);
+    expect(prod.item.summary).toBe('my_file [x]');
+  });
+
   it('serves form options live, or the defaults when Notion is not configured (R13)', async () => {
     const { service } = harness();
     await expect(service.formOptions()).resolves.toEqual({

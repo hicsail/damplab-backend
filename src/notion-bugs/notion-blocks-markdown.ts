@@ -21,6 +21,11 @@ export function escapeMarkdown(s: string): string {
     .replace(/^([ \t]*)([#+=-])/gm, '$1\\$2');
 }
 
+/** The inverse of escapeMarkdown, for plain-text fields (BugItem.summary) read back from escaped Markdown. */
+export function unescapeMarkdown(s: string): string {
+  return String(s).replace(/\\([\\`*_[\]<>~#+=-])/g, '$1');
+}
+
 export function richTextToMarkdown(rt: any[] = []): string {
   return rt
     .map((t) => {

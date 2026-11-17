@@ -6,7 +6,7 @@ import { NotionApiError, NotionClient } from './notion.client';
 import { NOTION_BUG_SETTINGS, NotionBugSettings } from './notion-bug-settings';
 import { DEFAULT_AREAS, DEFAULT_SUB_AREAS, normalizeNotionId, P } from './notion-bug-schema';
 import { commentToBugComment, NotionBugRow, pageToRow, richTextToPlain } from './notion-bug.mapper';
-import { blocksToMarkdown, NotionBlock, parseDetails } from './notion-blocks-markdown';
+import { blocksToMarkdown, NotionBlock, parseDetails, unescapeMarkdown } from './notion-blocks-markdown';
 import { BugViewer, isBugStaff, isMineRow, NOT_VISIBLE, RowScope, scopeRows, toBugItem } from './bug-visibility';
 import { effectiveMaxBytes } from './bug-file-rules';
 import { runNotionCheck } from './notion-check';
@@ -100,9 +100,9 @@ export class NotionBugsService {
   }
 
   /** Non-staff never see Notion's own error text (it can name ids and integrations); the original is logged. */
-  private hideNotionError(err: unknown, user: User): never {
+  hideNotionError(err: unknown, user: User): never {
     if (err instanceof HttpException || isBugStaff(user)) throw err;
-    this.logger.warn(`Bug tracker read failed for a non-staff caller: ${(err as any)?.message}`);
+    this.logger.warn(`Bug tracker call failed for a non-staff caller: ${(err as any)?.message}`);
     throw new ServiceUnavailableException(UNAVAILABLE);
   }
 
@@ -171,8 +171,12 @@ export class NotionBugsService {
     }
     const bodyMarkdown = blocksToMarkdown(blocks);
     const details = parseDetails(bodyMarkdown);
+    // BugItem.summary is plain text in every response (the UI cache merges list and detail by id):
+    // the Mongo copy when this Canvas holds the report, else the Notion text with its escapes undone.
+    const own = row.canvasEnv === viewer.env && row.sourceBugId ? (await this.reports.summariesByIds([row.sourceBugId])).get(row.sourceBugId) : null;
+    const summary = own || (details.summary ? unescapeMarkdown(details.summary) : null);
     return {
-      item: toBugItem(row, viewer, scope, details.summary ?? null),
+      item: toBugItem(row, viewer, scope, summary),
       bodyMarkdown,
       details,
       files: row.files,
