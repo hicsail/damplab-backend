@@ -1,3 +1,4 @@
+import { Logger } from '@nestjs/common';
 import { NOTION_API_BASE, NOTION_VERSION } from './notion-bug-schema';
 
 export class NotionApiError extends Error {
@@ -16,6 +17,8 @@ export interface NotionClientOptions {
   maxRetries?: number;
 }
 
+const QUERY_MAX_PAGES = 50;
+const LIST_MAX_PAGES = 20;
 const defaultSleep = (ms: number): Promise<void> => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 /**
@@ -23,6 +26,7 @@ const defaultSleep = (ms: number): Promise<void> => new Promise<void>((resolve) 
  * can build one without the app. Every call is throttled; a 429 waits `Retry-After` and retries.
  */
 export class NotionClient {
+  private readonly logger = new Logger(NotionClient.name);
   private readonly token: string | null;
   private readonly fetchImpl: typeof fetch;
   private readonly sleep: (ms: number) => Promise<void>;
@@ -89,11 +93,12 @@ export class NotionClient {
   async queryAll(dataSourceId: string, body: Record<string, unknown> = {}): Promise<any[]> {
     const out: any[] = [];
     let cursor: string | undefined;
-    for (let page = 0; page < 50; page++) {
+    for (let page = 0; page < QUERY_MAX_PAGES; page++) {
       const res = await this.request('POST', `/data_sources/${dataSourceId}/query`, { ...body, page_size: 100, ...(cursor ? { start_cursor: cursor } : {}) });
       out.push(...(res?.results ?? []));
       if (!res?.has_more || !res?.next_cursor) break;
       cursor = res.next_cursor;
+      if (page === QUERY_MAX_PAGES - 1) this.logger.warn(`Notion query on ${dataSourceId} stopped at ${QUERY_MAX_PAGES} pages (${out.length} rows); the list is truncated.`);
     }
     return out;
   }
@@ -101,12 +106,13 @@ export class NotionClient {
   private async listAll(pathWithQuery: string): Promise<any[]> {
     const out: any[] = [];
     let cursor: string | undefined;
-    for (let page = 0; page < 20; page++) {
+    for (let page = 0; page < LIST_MAX_PAGES; page++) {
       const sep = pathWithQuery.includes('?') ? '&' : '?';
       const res = await this.request('GET', `${pathWithQuery}${sep}page_size=100${cursor ? `&start_cursor=${encodeURIComponent(cursor)}` : ''}`);
       out.push(...(res?.results ?? []));
       if (!res?.has_more || !res?.next_cursor) break;
       cursor = res.next_cursor;
+      if (page === LIST_MAX_PAGES - 1) this.logger.warn(`Notion list ${pathWithQuery.split('?')[0]} stopped at ${LIST_MAX_PAGES} pages (${out.length} items); the list is truncated.`);
     }
     return out;
   }

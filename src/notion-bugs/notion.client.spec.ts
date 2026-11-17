@@ -1,3 +1,4 @@
+import { Logger } from '@nestjs/common';
 import { NotionApiError, NotionClient } from './notion.client';
 
 const res = (status: number, body: unknown, headers: Record<string, string> = {}): any => ({
@@ -54,6 +55,15 @@ describe('NotionClient', () => {
     expect(fetchMock.mock.calls[0][0]).toBe('https://api.notion.com/v1/data_sources/ds1/query');
     expect(fetchMock.mock.calls[0][1].method).toBe('POST');
     expect(JSON.parse(fetchMock.mock.calls[1][1].body)).toEqual({ filter: { x: 1 }, page_size: 100, start_cursor: 'c2' });
+  });
+
+  it('warns when a list stops at its page cap instead of ending (F8)', async () => {
+    const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    fetchMock.mockImplementation(async () => res(200, { results: [{ id: 'a' }], has_more: true, next_cursor: 'more' }));
+    const rows = await client.queryAll('ds1');
+    expect(rows).toHaveLength(50);
+    expect(warn).toHaveBeenCalledWith(expect.stringMatching(/stopped at 50 pages/));
+    warn.mockRestore();
   });
 
   it('uploads a file single-part: create, then send as multipart', async () => {
