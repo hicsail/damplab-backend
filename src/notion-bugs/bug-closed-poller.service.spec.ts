@@ -30,6 +30,7 @@ function harness(pages: any[], reportsById: Record<string, any>, byPage: Record<
   const reports: any = {
     findByIds: jest.fn(async (ids: string[]) => ids.map((i) => reportsById[i]).filter(Boolean)),
     findByNotionPageIds: jest.fn(async (ids: string[]) => ids.map((i) => byPage[i]).filter(Boolean)),
+    releaseClosedNotification: jest.fn(async () => undefined),
     claimClosedNotification: claimOverride ?? jest.fn(async (id: string) => (reportsById[id].closedNotifiedAt ? null : { ...reportsById[id], closedNotifiedAt: new Date() }))
   };
   const notifier: any = { notify: jest.fn(async () => undefined) };
@@ -91,6 +92,16 @@ describe('BugClosedPoller (R7, R10)', () => {
     await expect(poller.tick()).resolves.toBe(0);
     expect(claim).toHaveBeenCalledWith('r1');
     expect(notifier.notify).not.toHaveBeenCalled();
+  });
+
+  it('releases the claim when notify throws and still notifies the others', async () => {
+    const reportsById = { r1: rep('r1'), r2: rep('r2', { notionPageId: 'suba' }) };
+    const { poller, notifier, reports } = harness([closed('p1', 'r1', ['sub-a'])], reportsById, { suba: reportsById.r2 });
+    notifier.notify.mockRejectedValueOnce(new Error('mongo down'));
+    await expect(poller.tick()).resolves.toBe(1);
+    expect(reports.releaseClosedNotification).toHaveBeenCalledTimes(1);
+    expect(reports.releaseClosedNotification).toHaveBeenCalledWith('r1');
+    expect(notifier.notify.mock.calls.map((c: any[]) => c[0]._id)).toEqual(['r1', 'r2']);
   });
 
   it('does not start without Notion configured (R13)', () => {

@@ -134,6 +134,11 @@ export class BugReportService {
     return this.bugReportModel.findOneAndUpdate({ _id: id, closedNotifiedAt: null }, { $set: { closedNotifiedAt: new Date() } }, { new: true }).exec();
   }
 
+  /** Undoes a claim after the notification failed, so the next poll retries it. */
+  async releaseClosedNotification(id: string): Promise<void> {
+    await this.bugReportModel.updateOne({ _id: id }, { $unset: { closedNotifiedAt: '' } }).exec();
+  }
+
   /**
    * Takes the right to insert this report's Notion row, atomically. Null when it is already linked or another
    * insert holds a claim younger than NOTION_CLAIM_TTL_MS (an older claim is treated as abandoned).

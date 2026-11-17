@@ -4,7 +4,7 @@ import { NotionClient } from './notion.client';
 import { NOTION_BUG_SETTINGS, NotionBugSettings } from './notion-bug-settings';
 import { CANVAS_ENV_NAMES, normalizeNotionId, P, STATUS_NAMES } from './notion-bug-schema';
 import { BugStatus } from './notion-bugs.enums';
-import { pageToRow } from './notion-bug.mapper';
+import { NotionBugRow, pageToRow } from './notion-bug.mapper';
 import { tierLabelHoldsBacklogView } from './bug-visibility';
 import { BugResolvedNotifier } from './bug-resolved-notifier';
 
@@ -74,10 +74,7 @@ export class BugClosedPoller implements OnModuleInit, OnModuleDestroy {
         for (const report of await this.reports.findByIds(ids)) {
           if (report.closedNotifiedAt) continue;
           if (tierLabelHoldsBacklogView(report.reporterRole)) continue; // staff follow Notion's own notifications
-          const claimed = await this.reports.claimClosedNotification(String((report as any)._id));
-          if (!claimed) continue;
-          await this.notifier.notify(claimed, row);
-          sent++;
+          if (await this.notifyOne(report, row)) sent++;
         }
       }
     } catch (err: any) {
@@ -86,6 +83,28 @@ export class BugClosedPoller implements OnModuleInit, OnModuleDestroy {
       this.running = false;
     }
     return sent;
+  }
+
+  /** Claims then notifies one report; a failure releases the claim so the next tick retries, and never stops the tick. */
+  private async notifyOne(report: any, row: NotionBugRow): Promise<boolean> {
+    const id = String(report._id);
+    let claimed: unknown = null;
+    try {
+      claimed = await this.reports.claimClosedNotification(id);
+      if (!claimed) return false;
+      await this.notifier.notify(claimed as any, row);
+      return true;
+    } catch (err: any) {
+      this.logger.warn(`Closed-bug notification for report ${id} failed: ${err?.message}`);
+      if (claimed) {
+        try {
+          await this.reports.releaseClosedNotification(id);
+        } catch (releaseErr: any) {
+          this.logger.error(`Could not release the closed-bug claim on report ${id}: ${releaseErr?.message}`);
+        }
+      }
+      return false;
+    }
   }
 
   /** Source Bug IDs of a row's Sub-items: from Mongo by notionPageId, else from the page itself (migrated rows). */

@@ -79,6 +79,12 @@ describe('BugReportService — Notion intake fields', () => {
     expect(calls.claim.u.$set.closedNotifiedAt).toBeInstanceOf(Date);
   });
 
+  it('releases a closed-notification claim by unsetting it', async () => {
+    const { service, calls } = harness();
+    await service.releaseClosedNotification('a');
+    expect(calls.update.u).toEqual({ $unset: { closedNotifiedAt: '' } });
+  });
+
   it('claims a Notion insert only while unlinked and unclaimed (or the claim is over 2 minutes old)', async () => {
     const { service, calls } = harness();
     await service.claimNotionInsert('64a000000000000000000001');
