@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import { BugReport } from '../bug-report/bug-report.model';
 import { NotificationService } from '../notification/notification.service';
 import { NotificationEmailService } from '../notification/notification-email.service';
@@ -9,6 +9,8 @@ export const BUG_RESOLVED = 'BUG_RESOLVED';
 /** "Your report was resolved" (R10), honouring the reporter's preferences for in-app and email separately. */
 @Injectable()
 export class BugResolvedNotifier {
+  private readonly logger = new Logger(BugResolvedNotifier.name);
+
   constructor(private readonly notifications: NotificationService, private readonly email: NotificationEmailService) {}
 
   async notify(report: BugReport, row: NotionBugRow): Promise<void> {
@@ -35,7 +37,14 @@ export class BugResolvedNotifier {
     }
     if (report.reporterEmail && !prefs.emailDisabledEventTypes.includes(BUG_RESOLVED)) {
       this.email.send({ to: report.reporterEmail, subject: `[DampLab] ${title}`, title, message, link });
-      if (doc?._id) await this.notifications.markEmailSent(String(doc._id));
+      // The email is out. A failure from here on must not throw, or the poller releases its claim and mails again (R10).
+      if (doc?._id) {
+        try {
+          await this.notifications.markEmailSent(String(doc._id));
+        } catch (err: any) {
+          this.logger.error(`Resolved email for report ${String((report as any)._id)} was sent but could not be recorded: ${err?.message}`);
+        }
+      }
     }
   }
 }

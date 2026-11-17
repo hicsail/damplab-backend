@@ -30,6 +30,13 @@ describe('BugResolvedNotifier (R10)', () => {
     expect(notifications.markEmailSent).toHaveBeenCalledWith('n1');
   });
 
+  it('logs and swallows a failure after the email was handed off, so the claim is not released (F22)', async () => {
+    const { notifier, notifications, email } = harness();
+    notifications.markEmailSent.mockRejectedValueOnce(new Error('mongo down'));
+    await expect(notifier.notify(report, row)).resolves.toBeUndefined();
+    expect(email.send).toHaveBeenCalledTimes(1);
+  });
+
   it('honours each preference list separately', async () => {
     const off = harness({ inAppDisabledEventTypes: ['BUG_RESOLVED'], emailDisabledEventTypes: [] });
     await off.notifier.notify(report, row);
