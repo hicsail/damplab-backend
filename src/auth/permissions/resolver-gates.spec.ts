@@ -282,6 +282,14 @@ const GATES: Row[] = [
   [NotionBugsResolver, 'bugFormOptions', Permission.BugsReport],
   [NotionBugsResolver, 'bugTrackerStatus', Permission.BugBacklogView],
   [NotionBugsResolver, 'bugReportsPendingNotion', Permission.BugBacklogView],
+  [NotionBugsResolver, 'reportBug', Permission.BugsReport],
+  // Reporter-only inside NotionBugWriterService (D7).
+  [NotionBugsResolver, 'createBugAttachmentUploadUrls', Permission.BugsReport],
+  [NotionBugsResolver, 'addBugAttachments', Permission.BugsReport],
+  // Comments: may see the row (R4) and the row is in this env (R6), checked inside.
+  [NotionBugsResolver, 'createBugCommentUploadUrls', Permission.BugsReport],
+  [NotionBugsResolver, 'addBugComment', Permission.BugsReport],
+  [NotionBugsResolver, 'retryBugToNotion', Permission.BugBacklogView],
   // The raw Mongo reports carry every reporter's email; staff only now.
   [BugReportResolver, 'bugReports', Permission.BugBacklogView],
   [BugReportResolver, 'bugReportById', Permission.BugBacklogView]

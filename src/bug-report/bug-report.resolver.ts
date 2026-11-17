@@ -1,11 +1,9 @@
-import { Args, ID, Mutation, Query, Resolver, ResolveField, Parent } from '@nestjs/graphql';
+import { Args, ID, Query, Resolver, ResolveField, Parent } from '@nestjs/graphql';
 import { UseGuards, Logger } from '@nestjs/common';
 import { BugAttachment, BugReport } from './bug-report.model';
-import { BugAttachmentInput, BugAttachmentUpload, BugAttachmentUploadRequest, BugReportsFilterInput, BugReportsResult, BugReportSummary, CreateBugReportInput } from './bug-report.dto';
+import { BugReportsFilterInput, BugReportsResult, BugReportSummary } from './bug-report.dto';
 import { BugReportService } from './bug-report.service';
 import { AuthRolesGuard } from '../auth/auth.guard';
-import { CurrentUser } from '../auth/user.decorator';
-import { User } from '../auth/user.interface';
 import { RequirePermission } from '../auth/permissions/permissions.decorator';
 import { Permission } from '../auth/permissions/permission.enum';
 import { BugReportAttachmentsService } from './bug-report-attachments.service';
@@ -69,70 +67,6 @@ export class BugReportResolver {
   @RequirePermission(Permission.BugBacklogView)
   async bugReportById(@Args('id', { type: () => ID }) id: string): Promise<BugReport | null> {
     return this.bugReportService.findById(id);
-  }
-
-  @Mutation(() => BugReport, {
-    description: 'Create a new bug report for the currently authenticated user.'
-  })
-  async createBugReport(@Args('input', { type: () => CreateBugReportInput }) input: CreateBugReportInput, @CurrentUser() user: User): Promise<BugReport> {
-    const reporterName = (user as any)?.name || user.preferred_username || null;
-    const reporterEmail = user.email || null;
-    this.logger.log(`Creating bug report from ${reporterEmail ?? reporterName ?? 'unknown user'}`);
-    const created = await this.bugReportService.create(input, reporterName, reporterEmail);
-    return created;
-  }
-
-  @Mutation(() => [BugAttachmentUpload], {
-    description: 'Create presigned S3 URLs to upload one or more attachments for a bug report.'
-  })
-  async createBugAttachmentUploadUrls(
-    @Args('bugId', { type: () => ID }) bugId: string,
-    @Args('files', { type: () => [BugAttachmentUploadRequest] }) files: BugAttachmentUploadRequest[],
-    @CurrentUser() user: User
-  ): Promise<BugAttachmentUpload[]> {
-    this.logger.log(`createBugAttachmentUploadUrls called for bugId=${bugId} with ${files.length} file(s) by user=${user.email ?? user.preferred_username}`);
-    const bug = await this.bugReportService.findById(bugId);
-    if (!bug) {
-      throw new Error('Bug report not found');
-    }
-
-    const uploads = await Promise.all(
-      files.map((file) =>
-        this.bugReportAttachmentsService.createPresignedUpload({
-          bugId,
-          filename: file.filename,
-          contentType: file.contentType,
-          size: file.size
-        })
-      )
-    );
-
-    return uploads;
-  }
-
-  @Mutation(() => BugReport, {
-    description: 'Record uploaded attachments for a bug report so they appear in the bug details view.'
-  })
-  async addBugAttachments(@Args('bugId', { type: () => ID }) bugId: string, @Args('attachments', { type: () => [BugAttachmentInput] }) attachments: BugAttachmentInput[]): Promise<BugReport> {
-    this.logger.log(`addBugAttachments called for bugId=${bugId} with ${attachments.length} attachment(s)`);
-    const bug = await this.bugReportService.findById(bugId);
-    if (!bug) {
-      throw new Error('Bug report not found');
-    }
-
-    const mapped: BugAttachment[] = attachments.map((a) => ({
-      filename: a.filename,
-      key: a.key,
-      contentType: a.contentType,
-      size: a.size,
-      uploadedAt: new Date()
-    }));
-
-    const updated = await this.bugReportService.addAttachments(bugId, mapped);
-    if (!updated) {
-      throw new Error('Unable to update bug report attachments');
-    }
-    return updated;
   }
 
   @ResolveField(() => [BugAttachment], {

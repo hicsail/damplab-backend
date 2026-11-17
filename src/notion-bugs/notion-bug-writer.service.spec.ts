@@ -1,0 +1,211 @@
+import { BadRequestException, ForbiddenException, ServiceUnavailableException } from '@nestjs/common';
+import { BugSeverity } from '../bug-report/bug-report.model';
+import { NotionBugWriterService } from './notion-bug-writer.service';
+import { readNotionBugSettings } from './notion-bug-settings';
+import { BugType, CanvasEnv } from './notion-bugs.enums';
+import { pageToRow } from './notion-bug.mapper';
+
+const settings = readNotionBugSettings({ apiToken: 't', dataSourceId: 'ds-1', canvasEnv: 'Prod' });
+const reporter = { sub: 's1', email: 'pat@bu.edu', name: 'Pat', realm_access: { roles: [] } } as any;
+const stranger = { sub: 's9', email: 'x@bu.edu', realm_access: { roles: [] } } as any;
+const input = {
+  type: BugType.BUG,
+  name: 'Total wrong',
+  importance: BugSeverity.MAJOR,
+  area: 'Invoicing',
+  subAreas: [],
+  details: { summary: 'Off by one' },
+  canvasUrl: 'https://canvas/x',
+  canvasVersion: 'v0.10.0',
+  userAgent: 'UA'
+};
+const savedReport = {
+  _id: 'r1',
+  type: BugType.BUG,
+  name: 'Total wrong',
+  description: 'Off by one',
+  severity: BugSeverity.MAJOR,
+  area: 'Invoicing',
+  subAreas: [],
+  canvasUrl: 'https://canvas/x',
+  canvasVersion: 'v0.10.0',
+  reporterSub: 's1',
+  reporterName: 'Pat',
+  reporterEmail: 'pat@bu.edu',
+  reporterRole: 'Client',
+  createdAt: new Date('2026-11-12T10:00:00Z'),
+  notionPageId: null as string | null,
+  attachments: [] as any[]
+};
+const row = (env: string): ReturnType<typeof pageToRow> =>
+  pageToRow({ id: 'page-1', last_edited_time: '2026-11-12T00:00:00Z', parent: { data_source_id: 'ds-1' }, properties: { 'Canvas Env': { type: 'select', select: { name: env } } } });
+
+function harness(over: { report?: any; rowEnv?: string; isMine?: boolean; staff?: boolean; createPage?: jest.Mock; existingFiles?: any[]; existingRows?: any[] } = {}): any {
+  const report = { ...savedReport, ...(over.report ?? {}) };
+  const client: any = {
+    createPage: over.createPage ?? jest.fn(async () => ({ id: 'page-1' })),
+    getPage: jest.fn(async () => ({
+      id: 'page-1',
+      last_edited_time: '2026-11-12T00:00:00Z',
+      parent: { data_source_id: 'ds-1' },
+      properties: { 'Canvas Env': { type: 'select', select: { name: 'Prod' } }, Files: { type: 'files', files: over.existingFiles ?? [] } }
+    })),
+    queryAll: jest.fn(async () => over.existingRows ?? []),
+    uploadFile: jest.fn(async (name: string) => `fu-${name}`),
+    updatePage: jest.fn(async () => ({})),
+    createComment: jest.fn(async () => ({ id: 'c1', created_time: '2026-11-12T11:00:00Z' }))
+  };
+  const bugs: any = {
+    settings,
+    schemaInfo: jest.fn(async () => ({ areas: ['Invoicing'], subAreas: [], researchGroups: [], occurrencesType: 'number', title: null })),
+    maxUploadBytes: jest.fn(async () => 5 * 1024 * 1024),
+    invalidateList: jest.fn(),
+    rowForUser: jest.fn(async () => ({
+      row: row(over.rowEnv ?? 'Prod'),
+      viewer: { staff: !!over.staff, env: CanvasEnv.PROD, myReportIds: new Set(['r1']) },
+      scope: { isMine: over.isMine ?? true, viaParent: false }
+    }))
+  };
+  const reports: any = {
+    createReport: jest.fn(async () => report),
+    findById: jest.fn(async () => report),
+    setNotionPageId: jest.fn(async (_id: string, pageId: string) => {
+      report.notionPageId = pageId;
+    }),
+    addAttachments: jest.fn(async (_id: string, a: any[]) => ({ ...report, attachments: a }))
+  };
+  const attachments: any = {
+    createPresignedUploadAt: jest.fn(async (prefix: string, f: any) => ({ ...f, key: `${prefix}uuid-${f.filename}`, uploadUrl: 'https://s3/put' })),
+    getObject: jest.fn(async () => ({ bytes: new Uint8Array([1, 2]), contentType: 'image/png' })),
+    createPresignedDownload: jest.fn(async (key: string) => `https://s3/get/${key}`)
+  };
+  return { writer: new NotionBugWriterService(client, settings, bugs, reports, attachments), client, bugs, reports, attachments, report };
+}
+
+describe('reportBug (R3)', () => {
+  it('saves the report with the server-resolved tier, then creates the Notion row stamped with this env', async () => {
+    const { writer, reports, client } = harness();
+    const saved = await writer.report(input as any, reporter);
+    expect(reports.createReport.mock.calls[0][1]).toEqual({ sub: 's1', name: 'Pat', email: 'pat@bu.edu', role: 'Client' });
+    const body = client.createPage.mock.calls[0][0];
+    expect(body.parent).toEqual({ type: 'data_source_id', data_source_id: 'ds-1' });
+    expect(body.properties['Canvas Env']).toEqual({ select: { name: 'Prod' } });
+    expect(body.properties['Source Bug ID'].rich_text[0].text.content).toBe('r1');
+    expect(body.properties['Canvas Ver'].rich_text[0].text.content).toBe('v0.10.0');
+    expect(body.children[0].heading_2.rich_text[0].text.content).toBe('Brief summary');
+    expect(reports.setNotionPageId).toHaveBeenCalledWith('r1', 'page1');
+    expect(saved.notionPageId).toBe('page1');
+  });
+
+  it('still succeeds, with notionPageId null, when Notion refuses the row', async () => {
+    const { writer } = harness({
+      createPage: jest.fn(async () => {
+        throw new Error('Notion down');
+      })
+    });
+    const saved = await writer.report(input as any, reporter);
+    expect(saved.notionPageId).toBeNull();
+  });
+
+  it('refuses an area Notion does not have', async () => {
+    const { writer } = harness();
+    await expect(writer.report({ ...input, area: 'Nope' } as any, reporter)).rejects.toBeInstanceOf(BadRequestException);
+  });
+});
+
+describe('attachments (D7)', () => {
+  it('lets only the reporter request upload URLs, under the report prefix, within the file rules', async () => {
+    const { writer, attachments } = harness();
+    await expect(writer.attachmentUploadUrls('r1', [{ filename: 'a.png', contentType: 'image/png', size: 10 }], stranger)).rejects.toBeInstanceOf(ForbiddenException);
+    await expect(writer.attachmentUploadUrls('r1', [{ filename: 'run.exe', contentType: 'x', size: 10 }], reporter)).rejects.toBeInstanceOf(BadRequestException);
+    await writer.attachmentUploadUrls('r1', [{ filename: 'a.png', contentType: 'image/png', size: 10 }], reporter);
+    expect(attachments.createPresignedUploadAt.mock.calls[0][0]).toBe('bugs/r1/attachments/');
+  });
+
+  it("records the files and copies them once into the row's Files", async () => {
+    const { writer, client, report } = harness();
+    report.notionPageId = 'page-1';
+    await writer.addAttachments('r1', [{ filename: 'a.png', key: 'bugs/r1/attachments/uuid-a.png', contentType: 'image/png', size: 2 }], reporter);
+    expect(client.uploadFile).toHaveBeenCalledWith('a.png', 'image/png', expect.any(Uint8Array));
+    expect(client.updatePage).toHaveBeenCalledWith('page-1', { properties: { Files: { files: [{ type: 'file_upload', file_upload: { id: 'fu-a.png' }, name: 'a.png' }] } } });
+  });
+
+  it('refuses a key from another report, and never overwrites Files already in Notion', async () => {
+    const { writer } = harness();
+    await expect(writer.addAttachments('r1', [{ filename: 'a.png', key: 'bugs/r2/attachments/uuid-a.png', contentType: 'image/png', size: 2 }], reporter)).rejects.toBeInstanceOf(ForbiddenException);
+    const h = harness({ existingFiles: [{ name: 'x.png', type: 'file', file: { url: 'u' } }] });
+    h.report.notionPageId = 'page-1';
+    await h.writer.addAttachments('r1', [{ filename: 'a.png', key: 'bugs/r1/attachments/uuid-a.png', contentType: 'image/png', size: 2 }], reporter);
+    expect(h.client.updatePage).not.toHaveBeenCalled();
+  });
+});
+
+describe('retryBugToNotion', () => {
+  it('creates the row, copies the files and returns the item', async () => {
+    const { writer, client } = harness({ report: { attachments: [{ filename: 'a.png', key: 'bugs/r1/attachments/uuid-a.png', contentType: 'image/png', size: 2 }] } });
+    const item = await writer.retry('r1');
+    expect(client.createPage).toHaveBeenCalled();
+    expect(client.updatePage).toHaveBeenCalled();
+    expect(item.id).toBe('page-1');
+  });
+  it('links an existing row with this Source Bug ID instead of creating a duplicate', async () => {
+    const { writer, client, reports } = harness({ existingRows: [{ id: 'Page-9', last_edited_time: '2026-11-12T00:00:00Z', parent: { data_source_id: 'ds-1' }, properties: {} }] });
+    await writer.retry('r1');
+    expect(client.queryAll).toHaveBeenCalledWith('ds-1', { filter: { property: 'Source Bug ID', rich_text: { equals: 'r1' } } });
+    expect(client.createPage).not.toHaveBeenCalled();
+    expect(reports.setNotionPageId).toHaveBeenCalledWith('r1', 'page9');
+  });
+  it('re-reads the report before creating, so an in-flight first insert is not duplicated', async () => {
+    const { writer, client, reports, report } = harness();
+    reports.findById.mockImplementationOnce(async () => report).mockImplementationOnce(async () => ({ ...report, notionPageId: 'page1' }));
+    await expect(writer.retry('r1')).rejects.toBeInstanceOf(BadRequestException);
+    expect(client.createPage).not.toHaveBeenCalled();
+  });
+  it('does not create a row when the Notion lookup fails', async () => {
+    const { writer, client } = harness();
+    client.queryAll.mockRejectedValueOnce(new Error('boom'));
+    await expect(writer.retry('r1')).rejects.toBeInstanceOf(ServiceUnavailableException);
+    expect(client.createPage).not.toHaveBeenCalled();
+  });
+  it('refuses a report already in Notion', async () => {
+    const { writer } = harness({ report: { notionPageId: 'page-1' } });
+    await expect(writer.retry('r1')).rejects.toBeInstanceOf(BadRequestException);
+  });
+});
+
+describe('comments (R6, R8)', () => {
+  it("posts as the person, with up to 3 files from this row's prefix", async () => {
+    const { writer, client } = harness();
+    const prefix = 'bugs/comments/page1/';
+    const c = await writer.addComment('page-1', '  Still broken  ', [`${prefix}0f8fad5b-d9cb-469f-a165-70867728950e-a.png`], reporter);
+    const body = client.createComment.mock.calls[0][0];
+    expect(body.parent).toEqual({ page_id: 'page-1' });
+    expect(body.display_name).toEqual({ type: 'custom', custom: { name: 'Pat' } });
+    expect(body.rich_text[0].text.content).toBe('Still broken');
+    expect(body.attachments).toEqual([{ type: 'file_upload', file_upload_id: 'fu-a.png' }]);
+    expect(c).toMatchObject({ id: 'c1', author: 'Pat', text: 'Still broken' });
+    expect(c.files).toEqual([{ name: 'a.png', url: `https://s3/get/${prefix}0f8fad5b-d9cb-469f-a165-70867728950e-a.png` }]);
+  });
+
+  it("refuses a comment on another env's row, so staging never posts onto prod (R6)", async () => {
+    const { writer, client } = harness({ rowEnv: 'Staging', staff: true });
+    await expect(writer.addComment('page-1', 'hi', [], reporter)).rejects.toThrow(new ForbiddenException('Comment on this from Staging'));
+    expect(client.createComment).not.toHaveBeenCalled();
+  });
+
+  it('refuses empty, overlong, too many files, and keys from another row', async () => {
+    const { writer } = harness();
+    await expect(writer.addComment('page-1', '   ', [], reporter)).rejects.toThrow('Comment cannot be empty.');
+    await expect(writer.addComment('page-1', 'x'.repeat(10001), [], reporter)).rejects.toThrow('Comment is too long (10,000 character limit).');
+    await expect(writer.addComment('page-1', 'x', ['a', 'b', 'c', 'd'], reporter)).rejects.toThrow('At most 3 files per comment.');
+    await expect(writer.addComment('page-1', 'x', ['bugs/comments/other/uuid-a.png'], reporter)).rejects.toBeInstanceOf(ForbiddenException);
+  });
+
+  it('issues comment upload URLs under the row prefix, at most 3', async () => {
+    const { writer, attachments } = harness();
+    await writer.commentUploadUrls('page-1', [{ filename: 'a.png', contentType: 'image/png', size: 2 }], reporter);
+    expect(attachments.createPresignedUploadAt.mock.calls[0][0]).toBe('bugs/comments/page1/');
+    const four = Array.from({ length: 4 }, (_, i) => ({ filename: `${i}.png`, contentType: 'image/png', size: 2 }));
+    await expect(writer.commentUploadUrls('page-1', four, reporter)).rejects.toThrow('At most 3 files.');
+  });
+});

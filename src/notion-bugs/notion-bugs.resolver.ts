@@ -1,23 +1,25 @@
 import { UseGuards } from '@nestjs/common';
-import { Args, ID, Query, Resolver } from '@nestjs/graphql';
+import { Args, ID, Mutation, Query, Resolver } from '@nestjs/graphql';
 import { AuthRolesGuard } from '../auth/auth.guard';
 import { CurrentUser } from '../auth/user.decorator';
 import { User } from '../auth/user.interface';
 import { Permission } from '../auth/permissions/permission.enum';
 import { RequirePermission } from '../auth/permissions/permissions.decorator';
 import { BugReport } from '../bug-report/bug-report.model';
+import { BugAttachmentInput, BugAttachmentUpload, BugAttachmentUploadRequest } from '../bug-report/bug-report.dto';
 import { NotionBugsService } from './notion-bugs.service';
-import { BugFormOptions, BugItem, BugItemDetail, BugTrackerStatus } from './notion-bugs.dto';
+import { NotionBugWriterService } from './notion-bug-writer.service';
+import { BugComment, BugFormOptions, BugItem, BugItemDetail, BugTrackerStatus, ReportBugInput } from './notion-bugs.dto';
 
 /**
  * The bug tracker. Canvas reports and comments; it never edits a row (R5). The reads are on the
- * baseline `bugs:report` and scoped inside NotionBugsService (R4). Task 7 adds the mutations and
- * NotionBugWriterService as a second constructor argument.
+ * baseline `bugs:report` and scoped inside NotionBugsService (R4). The mutations delegate to
+ * NotionBugWriterService (report, files, comments).
  */
 @Resolver()
 @UseGuards(AuthRolesGuard)
 export class NotionBugsResolver {
-  constructor(private readonly bugs: NotionBugsService) {}
+  constructor(private readonly bugs: NotionBugsService, private readonly writer: NotionBugWriterService) {}
 
   @Query(() => [BugItem], { description: 'Bug tracker rows the caller may see: their own in this env, or every row with bugbacklog:view.' })
   @RequirePermission(Permission.BugsReport)
@@ -47,5 +49,58 @@ export class NotionBugsResolver {
   @RequirePermission(Permission.BugBacklogView)
   bugReportsPendingNotion(): Promise<BugReport[]> {
     return this.bugs.pendingNotion();
+  }
+
+  @Mutation(() => BugReport, { description: 'File a bug or idea. Saved in Canvas, then a Notion row is created (R3).' })
+  @RequirePermission(Permission.BugsReport)
+  reportBug(@Args('input', { type: () => ReportBugInput }) input: ReportBugInput, @CurrentUser() user: User): Promise<BugReport> {
+    return this.writer.report(input, user);
+  }
+
+  @Mutation(() => [BugAttachmentUpload], { description: 'Presigned S3 URLs for files on your own report.' })
+  @RequirePermission(Permission.BugsReport)
+  createBugAttachmentUploadUrls(
+    @Args('bugId', { type: () => ID }) bugId: string,
+    @Args('files', { type: () => [BugAttachmentUploadRequest] }) files: BugAttachmentUploadRequest[],
+    @CurrentUser() user: User
+  ): Promise<BugAttachmentUpload[]> {
+    return this.writer.attachmentUploadUrls(bugId, files, user);
+  }
+
+  @Mutation(() => BugReport, { description: 'Record uploaded files on your own report and copy them into its Notion row.' })
+  @RequirePermission(Permission.BugsReport)
+  addBugAttachments(
+    @Args('bugId', { type: () => ID }) bugId: string,
+    @Args('attachments', { type: () => [BugAttachmentInput] }) attachments: BugAttachmentInput[],
+    @CurrentUser() user: User
+  ): Promise<BugReport> {
+    return this.writer.addAttachments(bugId, attachments, user);
+  }
+
+  @Mutation(() => BugItem, { description: 'Staff: create the Notion row for a report that never reached Notion.' })
+  @RequirePermission(Permission.BugBacklogView)
+  retryBugToNotion(@Args('bugReportId', { type: () => ID }) bugReportId: string): Promise<BugItem> {
+    return this.writer.retry(bugReportId);
+  }
+
+  @Mutation(() => [BugAttachmentUpload], { description: 'Presigned S3 URLs for up to 3 comment files.' })
+  @RequirePermission(Permission.BugsReport)
+  createBugCommentUploadUrls(
+    @Args('id', { type: () => ID }) id: string,
+    @Args('files', { type: () => [BugAttachmentUploadRequest] }) files: BugAttachmentUploadRequest[],
+    @CurrentUser() user: User
+  ): Promise<BugAttachmentUpload[]> {
+    return this.writer.commentUploadUrls(id, files, user);
+  }
+
+  @Mutation(() => BugComment, { description: "Comment on a row you can see, in this Canvas's env (R6). Posted under your name." })
+  @RequirePermission(Permission.BugsReport)
+  addBugComment(
+    @Args('id', { type: () => ID }) id: string,
+    @Args('body') body: string,
+    @Args('attachmentKeys', { type: () => [String], nullable: true }) attachmentKeys: string[] | null,
+    @CurrentUser() user: User
+  ): Promise<BugComment> {
+    return this.writer.addComment(id, body, attachmentKeys, user);
   }
 }
