@@ -1,0 +1,131 @@
+import { BugSeverity } from '../bug-report/bug-report.model';
+import { BugStatus, BugType, CanvasEnv } from './notion-bugs.enums';
+
+export const NOTION_VERSION = '2026-03-11';
+export const NOTION_API_BASE = 'https://api.notion.com/v1';
+export const NOTION_SINGLE_PART_MAX_BYTES = 20 * 1024 * 1024;
+
+/**
+ * Every Notion column Canvas reads or writes, by its exact name in the 🐞 Bug Triage data source.
+ * A renamed column is a one-line change here; `npm run notion:check` names any this file lists and
+ * the database lacks.
+ */
+export const P = {
+  name: 'Name',
+  type: 'Type',
+  status: 'Status',
+  importance: 'Importance',
+  area: 'Area',
+  subArea: 'Sub-area',
+  owner: 'Owner',
+  reporter: 'Reporter',
+  reporterEmail: 'Reporter Email',
+  reporterRole: 'Reporter Role',
+  researchGroup: 'Research Group',
+  epic: 'Epic',
+  userStory: 'User Story',
+  canvasEnv: 'Canvas Env',
+  canvasVer: 'Canvas Ver',
+  canvasUrl: 'Canvas Link/URL',
+  occurrences: 'Occurrences',
+  parent: 'Parent item',
+  subItems: 'Sub-items',
+  sourceBugId: 'Source Bug ID',
+  reportedOn: 'Reported on',
+  closedOn: 'Closed on',
+  startedOn: 'Started On',
+  files: 'Files',
+  clickupLink: 'ClickUp link [Deprecated]'
+} as const;
+
+export const REQUIRED_PROPERTIES: readonly string[] = Object.freeze(Object.values(P));
+
+export const STATUS_NAMES: Record<BugStatus, string> = {
+  [BugStatus.OPEN]: 'Open',
+  [BugStatus.ON_HOLD]: 'On hold',
+  [BugStatus.IN_PROGRESS]: 'In progress',
+  [BugStatus.BLOCKED]: 'Blocked',
+  [BugStatus.REVIEW]: 'Review',
+  [BugStatus.CLOSED]: 'Closed'
+};
+export const TYPE_NAMES: Record<BugType, string> = { [BugType.BUG]: 'Bug', [BugType.FEATURE]: 'Feature' };
+export const IMPORTANCE_NAMES: Record<BugSeverity, string> = {
+  [BugSeverity.BLOCKER]: 'Blocker',
+  [BugSeverity.MAJOR]: 'Major',
+  [BugSeverity.MINOR]: 'Minor',
+  [BugSeverity.COSMETIC]: 'Cosmetic'
+};
+export const CANVAS_ENV_NAMES: Record<CanvasEnv, string> = { [CanvasEnv.PROD]: 'Prod', [CanvasEnv.STAGING]: 'Staging' };
+
+/** Reverse lookup of the maps above: the enum key whose Notion name is `name`, or null. */
+export function fromName<K extends string>(map: Record<K, string>, name: string | null | undefined): K | null {
+  if (!name) return null;
+  const hit = (Object.keys(map) as K[]).find((k) => map[k].toLowerCase() === name.toLowerCase());
+  return hit ?? null;
+}
+
+/** Used for the form when Notion is not configured (R13), so reporting still works. */
+export const DEFAULT_AREAS: readonly string[] = Object.freeze([
+  'Jobs',
+  'My Bench & protocols',
+  'Canvas & workflow editor',
+  'SOW & pricing',
+  'Inventory & equipment',
+  'Catalog',
+  'Lab Monitor',
+  'Notifications & comments',
+  'Accounts & roles',
+  'Invoicing',
+  'Navigation & layout',
+  'Bug reporting',
+  'Infrastructure & data',
+  'Other'
+]);
+export const DEFAULT_SUB_AREAS: readonly string[] = Object.freeze([
+  'Technician',
+  'Pricing',
+  'Parameter',
+  'Operation',
+  'Inventory',
+  'Filter',
+  'Invoice',
+  'Role Switch',
+  'Notifications',
+  'Lab Monitor',
+  'MyBench',
+  'SOW',
+  'Protocols.io',
+  'Administrator',
+  'Client'
+]);
+
+export type DetailKey = 'summary' | 'stepsToReproduce' | 'expected' | 'actual' | 'proposedIdea' | 'otherNotes';
+/** Page-body section headings, one `##` per filled-in field (R3). */
+export const DETAIL_HEADINGS: Record<DetailKey, string> = {
+  summary: 'Brief summary',
+  stepsToReproduce: 'Steps to reproduce',
+  expected: 'Expected behavior',
+  actual: 'Actual behavior',
+  proposedIdea: 'Proposed idea',
+  otherNotes: 'Other notes'
+};
+export const DETAIL_ORDER: Record<BugType, DetailKey[]> = {
+  [BugType.BUG]: ['summary', 'stepsToReproduce', 'expected', 'actual', 'otherNotes'],
+  [BugType.FEATURE]: ['summary', 'proposedIdea', 'otherNotes']
+};
+export const ENVIRONMENT_HEADING = 'Environment';
+
+export function normalizeNotionId(id: string): string {
+  return String(id ?? '')
+    .replace(/-/g, '')
+    .toLowerCase();
+}
+
+export function parseCanvasEnv(raw: string | null | undefined): CanvasEnv | null {
+  const v = String(raw ?? '')
+    .trim()
+    .toLowerCase();
+  if (v === 'prod' || v === 'production') return CanvasEnv.PROD;
+  if (v === 'staging' || v === 'stage') return CanvasEnv.STAGING;
+  return null;
+}

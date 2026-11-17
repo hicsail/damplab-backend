@@ -97,6 +97,21 @@ export default (): any => ({
     logOnly: process.env.NOTIFICATION_LOG_ONLY || 'false',
     appBaseUrl: process.env.APP_BASE_URL || 'https://damplab-canvas.sail.codes'
   },
+  /**
+   * Notion bug tracker: the lab's 🐞 Bug Triage data source. Prod and staging share it; each row is
+   * stamped with CANVAS_ENV. Without the token, data source and a valid CANVAS_ENV the tracker is off:
+   * reports still save to Mongo, /bugs shows staff "not connected", and the poller does not run.
+   */
+  notion: {
+    apiToken: process.env.NOTION_API_TOKEN,
+    bugDataSourceId: process.env.NOTION_BUG_DATA_SOURCE_ID,
+    listCacheSeconds: Number(process.env.NOTION_LIST_CACHE_SECONDS ?? 45),
+    closedPollMinutes: Number(process.env.BUG_CLOSED_POLL_MINUTES ?? 5)
+  },
+  /** Which Canvas this is: `Prod` or `Staging`. Stamped on every Notion row and used to scope rows. */
+  canvas: {
+    env: process.env.CANVAS_ENV
+  },
   /** Agents: backend proxies chat to n8n webhooks. One entry per agent. */
   agent: {
     /** Canvas workflow-builder agent (catalog injected). */
