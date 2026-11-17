@@ -49,6 +49,12 @@ describe('normalizeReportInput (R2)', () => {
     const ok = `https://canvas.damplab.org/${'a'.repeat(1970)}`;
     expect(normalizeReportInput({ ...base, canvasUrl: ok }, options).canvasUrl).toBe(ok);
   });
+  it('with only fallback options, accepts any non-empty area and sub-area but still needs an area (F14)', () => {
+    const lenient = { ...options, lenient: true };
+    const out = normalizeReportInput({ ...base, area: 'Brand new', subAreas: ['Also new'] }, lenient);
+    expect(out).toMatchObject({ area: 'Brand new', subAreas: ['Also new'] });
+    expect(() => normalizeReportInput({ ...base, area: ' ' }, lenient)).toThrow(BadRequestException);
+  });
   it('accepts no link at all', () => {
     expect(normalizeReportInput({ ...base, canvasUrl: '' }, options).canvasUrl).toBeNull();
   });

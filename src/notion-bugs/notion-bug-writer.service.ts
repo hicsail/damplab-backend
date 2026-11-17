@@ -37,7 +37,7 @@ export class NotionBugWriterService {
 
   async report(input: ReportBugInput, user: User): Promise<BugReport> {
     const schema = await this.bugs.schemaInfo();
-    const normalized = normalizeReportInput(input, schema);
+    const normalized = normalizeReportInput(input, { ...schema, lenient: !!schema.fromDefaults });
     const report = await this.reports.createReport(normalized, {
       sub: user?.sub || undefined,
       name: user?.name || user?.preferred_username || undefined,

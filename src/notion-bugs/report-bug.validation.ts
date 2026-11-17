@@ -33,17 +33,21 @@ const bad = (message: string): never => {
   throw new BadRequestException(message);
 };
 
-/** The server-side twin of the report form (R2). Options are the live Notion ones, or the defaults (R13). */
-export function normalizeReportInput(input: ReportBugInputLike, options: { areas: readonly string[]; subAreas: readonly string[] }): NormalizedReport {
+/**
+ * The server-side twin of the report form (R2). Options are the live Notion ones, or the defaults (R13).
+ * `lenient` is for when Notion could not be read and the options are only built-in guesses (F14): any
+ * non-empty area and sub-area is accepted, so an outage never refuses a report.
+ */
+export function normalizeReportInput(input: ReportBugInputLike, options: { areas: readonly string[]; subAreas: readonly string[]; lenient?: boolean }): NormalizedReport {
   if (!Object.values(BugType).includes(input.type)) bad('Type must be Bug or Feature.');
   if (!Object.values(BugSeverity).includes(input.importance)) bad('Importance is required.');
   const name = String(input.name ?? '').trim();
   if (!name) bad('Name is required.');
   if (name.length > 120) bad('Name must be 120 characters or fewer.');
   const area = String(input.area ?? '').trim();
-  if (!options.areas.includes(area)) bad("Area must be one of the tracker's areas.");
+  if (options.lenient ? !area : !options.areas.includes(area)) bad("Area must be one of the tracker's areas.");
   const subAreas = Array.from(new Set((input.subAreas ?? []).map((s) => String(s).trim()).filter(Boolean)));
-  for (const s of subAreas) if (!options.subAreas.includes(s)) bad(`Unknown sub-area: ${s}.`);
+  if (!options.lenient) for (const s of subAreas) if (!options.subAreas.includes(s)) bad(`Unknown sub-area: ${s}.`);
 
   const details: Partial<Record<DetailKey, string>> = {};
   for (const key of DETAIL_ORDER[input.type]) {

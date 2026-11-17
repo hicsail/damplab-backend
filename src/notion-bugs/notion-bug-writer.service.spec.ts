@@ -116,6 +116,25 @@ describe('reportBug (R3)', () => {
     expect(saved.notionPageId).toBeNull();
   });
 
+  it('saves the report and tells the reporter success while Notion is down, accepting any non-empty area (F14)', async () => {
+    const { writer, bugs, reports } = harness({
+      createPage: jest.fn(async () => {
+        throw new Error('Notion down');
+      })
+    });
+    bugs.schemaInfo.mockResolvedValue({ areas: ['Invoicing'], subAreas: ['Invoice'], researchGroups: [], occurrencesType: null, title: null, fromDefaults: true });
+    const saved = await writer.report({ ...input, area: 'Brand new area', subAreas: ['Brand new sub'] } as any, reporter);
+    expect(reports.createReport).toHaveBeenCalledTimes(1);
+    expect(reports.createReport.mock.calls[0][0]).toMatchObject({ area: 'Brand new area', subAreas: ['Brand new sub'] });
+    expect(saved.notionPageId).toBeNull();
+  });
+
+  it('still requires an area when the options are only the defaults (F14)', async () => {
+    const { writer, bugs } = harness();
+    bugs.schemaInfo.mockResolvedValue({ areas: ['Invoicing'], subAreas: [], researchGroups: [], occurrencesType: null, title: null, fromDefaults: true });
+    await expect(writer.report({ ...input, area: '  ' } as any, reporter)).rejects.toBeInstanceOf(BadRequestException);
+  });
+
   it('refuses an area Notion does not have', async () => {
     const { writer } = harness();
     await expect(writer.report({ ...input, area: 'Nope' } as any, reporter)).rejects.toBeInstanceOf(BadRequestException);

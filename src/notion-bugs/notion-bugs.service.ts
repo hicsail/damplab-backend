@@ -1,4 +1,4 @@
-import { ForbiddenException, Inject, Injectable, Logger } from '@nestjs/common';
+import { ForbiddenException, HttpException, Inject, Injectable, Logger, ServiceUnavailableException } from '@nestjs/common';
 import { BugReport } from '../bug-report/bug-report.model';
 import { BugReportService } from '../bug-report/bug-report.service';
 import { User } from '../auth/user.interface';
@@ -18,11 +18,15 @@ export interface BugSchemaInfo {
   subAreas: string[];
   researchGroups: string[];
   occurrencesType: string | null;
+  /** True when Notion could not be read and nothing was cached: these are the built-in defaults (F14). */
+  fromDefaults?: boolean;
 }
 
 const SCHEMA_TTL_MS = 5 * 60 * 1000;
 const LIMIT_TTL_MS = 10 * 60 * 1000;
+const STATUS_TTL_MS = 60 * 1000;
 const BLOCK_FETCH_BUDGET = 25;
+const UNAVAILABLE = 'The bug tracker is not available right now. Please try again in a minute.';
 
 /** Reads from the Notion Bug Triage data source, scoped to the caller (R4). Never writes. */
 @Injectable()
@@ -31,6 +35,7 @@ export class NotionBugsService {
   private listCache: { at: number; rows: NotionBugRow[] } | null = null;
   private schemaCache: { at: number; value: BugSchemaInfo } | null = null;
   private limitCache: { at: number; bytes: number } | null = null;
+  private statusCache: { at: number; value: BugTrackerStatus } | null = null;
 
   constructor(private readonly client: NotionClient, @Inject(NOTION_BUG_SETTINGS) readonly settings: NotionBugSettings, private readonly reports: BugReportService) {}
 
@@ -50,7 +55,18 @@ export class NotionBugsService {
   async schemaInfo(): Promise<BugSchemaInfo> {
     if (!this.settings.configured) return { title: null, areas: [...DEFAULT_AREAS], subAreas: [...DEFAULT_SUB_AREAS], researchGroups: [], occurrencesType: 'number' };
     if (this.schemaCache && Date.now() - this.schemaCache.at < SCHEMA_TTL_MS) return this.schemaCache.value;
-    const ds = await this.client.getDataSource(this.settings.dataSourceId as string);
+    let ds: any;
+    try {
+      ds = await this.client.getDataSource(this.settings.dataSourceId as string);
+    } catch (err: any) {
+      // R3/R13: an outage must not stop a report or empty the form. Stale cache first, then the defaults.
+      if (this.schemaCache) {
+        this.logger.warn(`Could not refresh the Notion schema; serving the cached one: ${err?.message}`);
+        return this.schemaCache.value;
+      }
+      this.logger.warn(`Could not read the Notion schema; serving the built-in defaults: ${err?.message}`);
+      return { title: null, areas: [...DEFAULT_AREAS], subAreas: [...DEFAULT_SUB_AREAS], researchGroups: [], occurrencesType: null, fromDefaults: true };
+    }
     const props = ds?.properties ?? {};
     const options = (name: string): string[] => (props[name]?.select?.options ?? props[name]?.multi_select?.options ?? []).map((o: any) => o?.name).filter(Boolean);
     const value: BugSchemaInfo = {
@@ -83,8 +99,23 @@ export class NotionBugsService {
     return { staff: isBugStaff(user), env: this.settings.env, myReportIds: new Set(ids) };
   }
 
+  /** Non-staff never see Notion's own error text (it can name ids and integrations); the original is logged. */
+  private hideNotionError(err: unknown, user: User): never {
+    if (err instanceof HttpException || isBugStaff(user)) throw err;
+    this.logger.warn(`Bug tracker read failed for a non-staff caller: ${(err as any)?.message}`);
+    throw new ServiceUnavailableException(UNAVAILABLE);
+  }
+
   async listForUser(user: User): Promise<BugItem[]> {
     if (!this.settings.configured) return [];
+    try {
+      return await this.listScoped(user);
+    } catch (err) {
+      return this.hideNotionError(err, user);
+    }
+  }
+
+  private async listScoped(user: User): Promise<BugItem[]> {
     const [viewer, rows] = await Promise.all([this.viewerFor(user), this.listRows()]);
     const scoped = scopeRows(rows, viewer);
     const ownEnvIds = scoped.filter((s) => s.row.canvasEnv === viewer.env && s.row.sourceBugId).map((s) => s.row.sourceBugId as string);
@@ -99,8 +130,8 @@ export class NotionBugsService {
     try {
       page = await this.client.getPage(id);
     } catch (err) {
-      if (err instanceof NotionApiError && [400, 404].includes(err.status)) throw new ForbiddenException(NOT_VISIBLE);
-      throw err;
+      if (err instanceof NotionApiError && [400, 403, 404].includes(err.status)) throw new ForbiddenException(NOT_VISIBLE);
+      return this.hideNotionError(err, user);
     }
     const row = pageToRow(page);
     if (row.inTrash || !row.dataSourceId || normalizeNotionId(row.dataSourceId) !== normalizeNotionId(this.settings.dataSourceId as string)) {
@@ -110,7 +141,7 @@ export class NotionBugsService {
     const isMine = isMineRow(row, viewer);
     let viaParent = false;
     if (!isMine && !viewer.staff) {
-      const rows = await this.listRows();
+      const rows = await this.listRows().catch((err) => this.hideNotionError(err, user));
       viaParent = rows.some((r) => r.parentId && normalizeNotionId(r.parentId) === normalizeNotionId(row.id) && isMineRow(r, viewer));
     }
     if (!viewer.staff && !isMine && !viaParent) throw new ForbiddenException(NOT_VISIBLE);
@@ -131,7 +162,13 @@ export class NotionBugsService {
   /** R8: body, files and comments fetched live, never cached (Notion file URLs expire). */
   async detailForUser(id: string, user: User): Promise<BugItemDetail> {
     const { row, viewer, scope } = await this.rowForUser(id, user);
-    const [blocks, comments] = await Promise.all([this.readBlocks(row.id, { left: BLOCK_FETCH_BUDGET }), this.client.listComments(row.id)]);
+    let blocks: NotionBlock[];
+    let comments: any[];
+    try {
+      [blocks, comments] = await Promise.all([this.readBlocks(row.id, { left: BLOCK_FETCH_BUDGET }), this.client.listComments(row.id)]);
+    } catch (err) {
+      return this.hideNotionError(err, user);
+    }
     const bodyMarkdown = blocksToMarkdown(blocks);
     const details = parseDetails(bodyMarkdown);
     return {
@@ -148,7 +185,15 @@ export class NotionBugsService {
     return { areas: schema.areas, subAreas: schema.subAreas, researchGroups: schema.researchGroups, maxUploadBytes, canvasEnv: this.settings.env };
   }
 
+  /** The read-only check is three Notion calls, so it is cached for a minute; the write probe never is (F21). */
   async status(probeWrites: boolean): Promise<BugTrackerStatus> {
+    if (!probeWrites && this.statusCache && Date.now() - this.statusCache.at < STATUS_TTL_MS) return this.statusCache.value;
+    const value = await this.checkStatus(probeWrites);
+    if (!probeWrites) this.statusCache = { at: Date.now(), value };
+    return value;
+  }
+
+  private async checkStatus(probeWrites: boolean): Promise<BugTrackerStatus> {
     const r = await runNotionCheck(this.client, this.settings, { probeWrites });
     return {
       configured: r.configured,

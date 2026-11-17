@@ -1,4 +1,4 @@
-import { ForbiddenException } from '@nestjs/common';
+import { ForbiddenException, ServiceUnavailableException } from '@nestjs/common';
 import { NotionApiError } from './notion.client';
 import { NotionBugsService } from './notion-bugs.service';
 import { readNotionBugSettings } from './notion-bug-settings';
@@ -120,5 +120,90 @@ describe('NotionBugsService reads', () => {
     expect(opts.maxUploadBytes).toBe(20 * 1024 * 1024);
     expect(opts.canvasEnv).toBeNull();
     await expect(off.listForUser(staff)).resolves.toEqual([]);
+  });
+});
+
+describe('NotionBugsService when Notion is unreachable (F14)', () => {
+  const down = (): NotionApiError => new NotionApiError(0, 'network', 'Could not reach Notion: boom');
+
+  it('serves the built-in defaults, flagged, when there is no cache at all', async () => {
+    const { service, client: c } = harness();
+    c.getDataSource.mockRejectedValue(down());
+    const schema = await service.schemaInfo();
+    expect(schema.fromDefaults).toBe(true);
+    expect(schema.areas).toContain('Invoicing');
+    const opts = await service.formOptions();
+    expect(opts.areas).toContain('Invoicing');
+    expect(opts.canvasEnv).toBe(CanvasEnv.STAGING);
+  });
+
+  it('serves the stale cache, not the defaults, when the cache has expired', async () => {
+    const { service, client: c } = harness();
+    const now = Date.now();
+    const spy = jest.spyOn(Date, 'now');
+    spy.mockReturnValue(now);
+    await expect(service.schemaInfo()).resolves.toMatchObject({ areas: ['Jobs', 'Invoicing'] });
+    spy.mockReturnValue(now + 6 * 60 * 1000);
+    c.getDataSource.mockRejectedValue(down());
+    const stale = await service.schemaInfo();
+    spy.mockRestore();
+    expect(stale.areas).toEqual(['Jobs', 'Invoicing']);
+    expect(stale.fromDefaults).toBeUndefined();
+    expect(c.getDataSource).toHaveBeenCalledTimes(2);
+  });
+
+  it('tries Notion again on the next call instead of caching the defaults', async () => {
+    const { service, client: c } = harness();
+    c.getDataSource.mockRejectedValueOnce(down());
+    await expect(service.schemaInfo()).resolves.toMatchObject({ fromDefaults: true });
+    await expect(service.schemaInfo()).resolves.toMatchObject({ areas: ['Jobs', 'Invoicing'] });
+  });
+});
+
+describe('NotionBugsService error handling for non-staff (F5)', () => {
+  it('answers a Notion 403 like a missing row (D8)', async () => {
+    const { service, client: c } = harness();
+    c.getPage.mockRejectedValue(new NotionApiError(403, 'restricted_resource', 'Insufficient permissions for this resource'));
+    await expect(service.detailForUser('p-x', client)).rejects.toThrow(new ForbiddenException('This item does not exist or you cannot see it.'));
+  });
+
+  it('gives a client a generic message, not the raw Notion text, and keeps the raw text for staff', async () => {
+    const { service, client: c } = harness();
+    c.queryAll.mockRejectedValue(new NotionApiError(500, 'internal', 'secret database id ds-1 is unhappy'));
+    const err = await service.listForUser(client).catch((e) => e);
+    expect(err).toBeInstanceOf(ServiceUnavailableException);
+    expect(String(err.message)).not.toMatch(/secret|ds-1/);
+    await expect(service.listForUser(staff)).rejects.toThrow(/secret database id/);
+  });
+
+  it('gives a client a generic message when the body or comments cannot be read', async () => {
+    const { service, client: c } = harness();
+    c.listComments.mockRejectedValue(new NotionApiError(500, 'internal', 'secret detail'));
+    const err = await service.detailForUser('p-mine', client).catch((e) => e);
+    expect(err).toBeInstanceOf(ServiceUnavailableException);
+    expect(String(err.message)).not.toMatch(/secret/);
+  });
+});
+
+describe('NotionBugsService.status (F21)', () => {
+  it('caches the read-only check for about a minute and never caches the write probe', async () => {
+    const { service, client: c } = harness();
+    const now = Date.now();
+    const spy = jest.spyOn(Date, 'now');
+    spy.mockReturnValue(now);
+    await service.status(false);
+    const calls = c.getMe.mock.calls.length;
+    expect(calls).toBeGreaterThan(0);
+    spy.mockReturnValue(now + 30_000);
+    await service.status(false);
+    expect(c.getMe.mock.calls.length).toBe(calls);
+    spy.mockReturnValue(now + 61_000);
+    await service.status(false);
+    expect(c.getMe.mock.calls.length).toBeGreaterThan(calls);
+    const before = c.getMe.mock.calls.length;
+    await service.status(true).catch(() => undefined);
+    await service.status(true).catch(() => undefined);
+    spy.mockRestore();
+    expect(c.getMe.mock.calls.length).toBeGreaterThan(before + 1);
   });
 });
