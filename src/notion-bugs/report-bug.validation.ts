@@ -1,0 +1,80 @@
+import { BadRequestException } from '@nestjs/common';
+import { BugSeverity } from '../bug-report/bug-report.model';
+import { BugType } from './notion-bugs.enums';
+import { DETAIL_ORDER, DetailKey } from './notion-bug-schema';
+
+export interface ReportBugInputLike {
+  type: BugType;
+  name: string;
+  importance: BugSeverity;
+  area: string;
+  subAreas?: string[] | null;
+  details: { summary: string; stepsToReproduce?: string | null; expected?: string | null; actual?: string | null; proposedIdea?: string | null; otherNotes?: string | null };
+  canvasUrl?: string | null;
+  canvasVersion?: string | null;
+  userAgent?: string | null;
+}
+export interface NormalizedReport {
+  type: BugType;
+  name: string;
+  importance: BugSeverity;
+  area: string;
+  subAreas: string[];
+  details: Partial<Record<DetailKey, string>> & { summary: string };
+  canvasUrl: string | null;
+  canvasVersion: string | null;
+  userAgent: string | null;
+}
+
+const DETAIL_MAX = 10000;
+const bad = (message: string): never => {
+  throw new BadRequestException(message);
+};
+
+/** The server-side twin of the report form (R2). Options are the live Notion ones, or the defaults (R13). */
+export function normalizeReportInput(input: ReportBugInputLike, options: { areas: readonly string[]; subAreas: readonly string[] }): NormalizedReport {
+  if (!Object.values(BugType).includes(input.type)) bad('Type must be Bug or Feature.');
+  if (!Object.values(BugSeverity).includes(input.importance)) bad('Importance is required.');
+  const name = String(input.name ?? '').trim();
+  if (!name) bad('Name is required.');
+  if (name.length > 120) bad('Name must be 120 characters or fewer.');
+  const area = String(input.area ?? '').trim();
+  if (!options.areas.includes(area)) bad("Area must be one of the tracker's areas.");
+  const subAreas = Array.from(new Set((input.subAreas ?? []).map((s) => String(s).trim()).filter(Boolean)));
+  for (const s of subAreas) if (!options.subAreas.includes(s)) bad(`Unknown sub-area: ${s}.`);
+
+  const details: Partial<Record<DetailKey, string>> = {};
+  for (const key of DETAIL_ORDER[input.type]) {
+    const v = String((input.details as any)?.[key] ?? '').trim();
+    if (v.length > DETAIL_MAX) bad('Each details field is limited to 10,000 characters.');
+    if (v) details[key] = v;
+  }
+  if (!details.summary) bad('Brief summary is required.');
+
+  const canvasUrl: string | null = String(input.canvasUrl ?? '').trim() || null;
+  if (canvasUrl) {
+    try {
+      const u = new URL(canvasUrl);
+      if (u.protocol !== 'http:' && u.protocol !== 'https:') throw new Error('protocol');
+    } catch {
+      bad('Canvas Link/URL must be a web address.');
+    }
+  }
+  return {
+    type: input.type,
+    name,
+    importance: input.importance,
+    area,
+    subAreas,
+    details: details as NormalizedReport['details'],
+    canvasUrl,
+    canvasVersion:
+      String(input.canvasVersion ?? '')
+        .trim()
+        .slice(0, 64) || null,
+    userAgent:
+      String(input.userAgent ?? '')
+        .trim()
+        .slice(0, 500) || null
+  };
+}

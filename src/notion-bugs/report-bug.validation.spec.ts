@@ -1,0 +1,49 @@
+import { BadRequestException } from '@nestjs/common';
+import { BugSeverity } from '../bug-report/bug-report.model';
+import { BugType } from './notion-bugs.enums';
+import { normalizeReportInput } from './report-bug.validation';
+
+const options = { areas: ['Invoicing', 'Jobs'], subAreas: ['Invoice', 'Pricing'] };
+const base = {
+  type: BugType.BUG,
+  name: '  Total wrong  ',
+  importance: BugSeverity.MAJOR,
+  area: 'Invoicing',
+  subAreas: ['Invoice', 'Invoice'],
+  details: { summary: ' Off by $1 ', stepsToReproduce: '1. Open', expected: '', actual: 'x', proposedIdea: 'nope', otherNotes: null },
+  canvasUrl: 'https://canvas.damplab.org/jobs/1',
+  canvasVersion: 'v0.10.0',
+  userAgent: 'UA'
+};
+
+describe('normalizeReportInput (R2)', () => {
+  it('trims, dedupes and keeps only the Bug sections for a bug', () => {
+    expect(normalizeReportInput(base, options)).toEqual({
+      type: BugType.BUG,
+      name: 'Total wrong',
+      importance: BugSeverity.MAJOR,
+      area: 'Invoicing',
+      subAreas: ['Invoice'],
+      details: { summary: 'Off by $1', stepsToReproduce: '1. Open', actual: 'x' },
+      canvasUrl: 'https://canvas.damplab.org/jobs/1',
+      canvasVersion: 'v0.10.0',
+      userAgent: 'UA'
+    });
+  });
+  it('keeps only the Feature sections for a feature', () => {
+    expect(normalizeReportInput({ ...base, type: BugType.FEATURE }, options).details).toEqual({ summary: 'Off by $1', proposedIdea: 'nope' });
+  });
+  it.each([
+    ['an empty name', { name: '   ' }, 'Name is required.'],
+    ['a long name', { name: 'x'.repeat(121) }, 'Name must be 120 characters or fewer.'],
+    ['no summary', { details: { summary: ' ' } }, 'Brief summary is required.'],
+    ['an unknown area', { area: 'Nope' }, "Area must be one of the tracker's areas."],
+    ['an unknown sub-area', { subAreas: ['Nope'] }, 'Unknown sub-area: Nope.'],
+    ['a non-URL link', { canvasUrl: 'javascript:alert(1)' }, 'Canvas Link/URL must be a web address.']
+  ])('refuses %s', (_label, patch, message) => {
+    expect(() => normalizeReportInput({ ...base, ...(patch as any) }, options)).toThrow(new BadRequestException(message));
+  });
+  it('accepts no link at all', () => {
+    expect(normalizeReportInput({ ...base, canvasUrl: '' }, options).canvasUrl).toBeNull();
+  });
+});

@@ -1,6 +1,7 @@
 import { Schema, Prop, SchemaFactory } from '@nestjs/mongoose';
 import { Document } from 'mongoose';
 import { Field, ObjectType, ID, registerEnumType } from '@nestjs/graphql';
+import { BugType } from '../notion-bugs/notion-bugs.enums';
 
 export enum BugSeverity {
   BLOCKER = 'BLOCKER',
@@ -40,6 +41,52 @@ export class BugReport {
   @Prop({ required: true })
   @Field({ description: 'Free-form description of the bug as reported by the user' })
   description: string;
+
+  @Prop({ required: false, type: String, enum: Object.values(BugType) })
+  @Field(() => BugType, { nullable: true, description: 'Bug or Feature' })
+  type?: BugType;
+
+  @Prop({ required: false })
+  @Field(() => String, { nullable: true, description: 'Short name; the Notion row title' })
+  name?: string;
+
+  @Prop({ type: [String], default: undefined })
+  @Field(() => [String], { nullable: true })
+  subAreas?: string[];
+
+  @Prop({ required: false })
+  @Field(() => String, { nullable: true })
+  proposedIdea?: string;
+
+  @Prop({ required: false })
+  @Field(() => String, { nullable: true })
+  otherNotes?: string;
+
+  @Prop({ required: false })
+  @Field(() => String, { nullable: true, description: 'The Canvas page the report was filed from' })
+  canvasUrl?: string;
+
+  @Prop({ required: false })
+  @Field(() => String, { nullable: true, description: 'VITE_APP_VERSION of the build it was filed from' })
+  canvasVersion?: string;
+
+  @Prop({ required: false })
+  userAgent?: string;
+
+  @Prop({ required: false, index: true })
+  reporterSub?: string;
+
+  /** Reporter Role label at intake (D2): Administrator / Technician / Equipment User / Client. */
+  @Prop({ required: false })
+  reporterRole?: string;
+
+  @Prop({ type: String, required: false, index: true, default: null })
+  @Field(() => String, { nullable: true, description: 'Notion page id once the row exists' })
+  notionPageId?: string | null;
+
+  /** Set when BUG_RESOLVED was sent; a report is notified at most once (R10). */
+  @Prop({ type: Date, required: false, default: null })
+  closedNotifiedAt?: Date | null;
 
   @Prop({ required: false, type: String, enum: Object.values(BugSeverity) })
   @Field(() => BugSeverity, { description: 'Reported severity of the bug', nullable: true })
