@@ -7,7 +7,7 @@ export interface ReportBugInputLike {
   type: BugType;
   name: string;
   importance: BugSeverity;
-  area: string;
+  areas: string[];
   subAreas?: string[] | null;
   details: { summary: string; stepsToReproduce?: string | null; expected?: string | null; actual?: string | null; proposedIdea?: string | null; otherNotes?: string | null };
   canvasUrl?: string | null;
@@ -18,7 +18,7 @@ export interface NormalizedReport {
   type: BugType;
   name: string;
   importance: BugSeverity;
-  area: string;
+  areas: string[];
   subAreas: string[];
   details: Partial<Record<DetailKey, string>> & { summary: string };
   canvasUrl: string | null;
@@ -44,8 +44,9 @@ export function normalizeReportInput(input: ReportBugInputLike, options: { areas
   const name = String(input.name ?? '').trim();
   if (!name) bad('Name is required.');
   if (name.length > 120) bad('Name must be 120 characters or fewer.');
-  const area = String(input.area ?? '').trim();
-  if (options.lenient ? !area : !options.areas.includes(area)) bad("Area must be one of the tracker's areas.");
+  const areas = Array.from(new Set((input.areas ?? []).map((a) => String(a).trim()).filter(Boolean)));
+  if (!areas.length) bad('Pick at least one area.');
+  if (!options.lenient) for (const a of areas) if (!options.areas.includes(a)) bad("Area must be one of the tracker's areas.");
   const subAreas = Array.from(new Set((input.subAreas ?? []).map((s) => String(s).trim()).filter(Boolean)));
   if (!options.lenient) for (const s of subAreas) if (!options.subAreas.includes(s)) bad(`Unknown sub-area: ${s}.`);
 
@@ -71,7 +72,7 @@ export function normalizeReportInput(input: ReportBugInputLike, options: { areas
     type: input.type,
     name,
     importance: input.importance,
-    area,
+    areas,
     subAreas,
     details: details as NormalizedReport['details'],
     canvasUrl,

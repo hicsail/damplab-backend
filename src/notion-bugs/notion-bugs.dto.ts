@@ -41,7 +41,7 @@ export class BugItem {
   @Field(() => BugType, { nullable: true }) type?: BugType | null;
   @Field(() => BugStatus) status: BugStatus;
   @Field(() => BugSeverity, { nullable: true, description: 'The Importance column' }) importance?: BugSeverity | null;
-  @Field(() => String, { nullable: true }) area?: string | null;
+  @Field(() => [String]) areas: string[];
   @Field(() => [String]) subAreas: string[];
   @Field(() => [BugPerson]) owners: BugPerson[];
   @Field(() => String, { nullable: true }) reporterName?: string | null;
@@ -114,7 +114,7 @@ export class ReportBugInput {
   @Field(() => BugType) type: BugType;
   @Field() name: string;
   @Field(() => BugSeverity) importance: BugSeverity;
-  @Field() area: string;
+  @Field(() => [String]) areas: string[];
   @Field(() => [String], { nullable: true }) subAreas?: string[] | null;
   @Field(() => BugDetailsInput) details: BugDetailsInput;
   @Field(() => String, { nullable: true }) canvasUrl?: string | null;

@@ -65,7 +65,7 @@ export class BugReportService {
       name: r.name,
       description: r.details.summary,
       severity: r.importance,
-      area: r.area,
+      areas: r.areas,
       subAreas: r.subAreas,
       stepsToReproduce: r.details.stepsToReproduce,
       expected: r.details.expected,

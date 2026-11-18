@@ -50,7 +50,7 @@ export const EXPECTED_PROPERTY_TYPES: Record<string, readonly string[]> = Object
   [P.type]: ['select'],
   [P.status]: ['status'],
   [P.importance]: ['select'],
-  [P.area]: ['select'],
+  [P.area]: ['multi_select'],
   [P.subArea]: ['multi_select'],
   [P.owner]: ['people'],
   [P.reporter]: ['rich_text'],
@@ -133,7 +133,7 @@ export const DEFAULT_SUB_AREAS: readonly string[] = Object.freeze([
 ]);
 
 export type DetailKey = 'summary' | 'stepsToReproduce' | 'expected' | 'actual' | 'proposedIdea' | 'otherNotes';
-/** Page-body section headings, one `##` per filled-in field (R3). */
+/** Page-body section headings, one `##` per field for the Type, empty ones holding the placeholder (R3, A4). */
 export const DETAIL_HEADINGS: Record<DetailKey, string> = {
   summary: 'Brief summary',
   stepsToReproduce: 'Steps to reproduce',
@@ -146,6 +146,8 @@ export const DETAIL_ORDER: Record<BugType, DetailKey[]> = {
   [BugType.BUG]: ['summary', 'stepsToReproduce', 'expected', 'actual', 'otherNotes'],
   [BugType.FEATURE]: ['summary', 'proposedIdea', 'otherNotes']
 };
+/** Written under a heading whose field was left empty, so every section is always there to fill in (A4). */
+export const EMPTY_DETAIL_PLACEHOLDER = '_No information provided._';
 export const ENVIRONMENT_HEADING = 'Environment';
 
 export function normalizeNotionId(id: string): string {

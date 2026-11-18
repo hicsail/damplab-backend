@@ -5,6 +5,7 @@ import { InjectModel } from '@nestjs/mongoose';
 import { Model } from 'mongoose';
 import { NotificationEntity, NotificationEntityDocument } from './notification.model';
 import { NotificationPreferencesEntity, NotificationPreferencesDocument } from './notification-preferences.model';
+import { MANDATORY_EVENT_TYPES } from './notification.constants';
 
 export interface CreateNotificationInput {
   recipientSub: string;
@@ -95,8 +96,9 @@ export class NotificationService {
 
   async updatePreferences(userSub: string, emailDisabledEventTypes?: string[], inAppDisabledEventTypes?: string[]): Promise<NotificationPreferencesEntity> {
     const update: Record<string, unknown> = {};
-    if (emailDisabledEventTypes !== undefined) update.emailDisabledEventTypes = emailDisabledEventTypes;
-    if (inAppDisabledEventTypes !== undefined) update.inAppDisabledEventTypes = inAppDisabledEventTypes;
+    const mutable = (types: string[]): string[] => types.filter((t) => !MANDATORY_EVENT_TYPES.has(t));
+    if (emailDisabledEventTypes !== undefined) update.emailDisabledEventTypes = mutable(emailDisabledEventTypes);
+    if (inAppDisabledEventTypes !== undefined) update.inAppDisabledEventTypes = mutable(inAppDisabledEventTypes);
 
     const doc = await this.preferencesModel.findOneAndUpdate({ userSub }, { $set: update }, { upsert: true, new: true }).exec();
     return doc!;

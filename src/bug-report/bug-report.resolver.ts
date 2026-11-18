@@ -3,6 +3,7 @@ import { UseGuards, Logger } from '@nestjs/common';
 import { BugAttachment, BugReport } from './bug-report.model';
 import { BugReportsFilterInput, BugReportsResult, BugReportSummary } from './bug-report.dto';
 import { BugReportService } from './bug-report.service';
+import { reportAreas } from './bug-report-areas';
 import { AuthRolesGuard } from '../auth/auth.guard';
 import { RequirePermission } from '../auth/permissions/permissions.decorator';
 import { Permission } from '../auth/permissions/permission.enum';
@@ -44,7 +45,7 @@ export class BugReportResolver {
           id: (b as any)._id?.toString?.() ?? (b as any).id,
           description: b.description,
           severity: b.severity,
-          area: b.area,
+          area: reportAreas(b).join(', ') || undefined,
           stepsToReproduce: b.stepsToReproduce,
           expected: b.expected,
           actual: b.actual,

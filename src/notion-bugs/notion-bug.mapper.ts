@@ -1,6 +1,6 @@
 import { BugSeverity } from '../bug-report/bug-report.model';
 import { BugStatus, BugType, CanvasEnv } from './notion-bugs.enums';
-import { CANVAS_ENV_NAMES, DETAIL_HEADINGS, DETAIL_ORDER, ENVIRONMENT_HEADING, fromName, IMPORTANCE_NAMES, P, STATUS_NAMES, TYPE_NAMES } from './notion-bug-schema';
+import { CANVAS_ENV_NAMES, DETAIL_HEADINGS, DETAIL_ORDER, EMPTY_DETAIL_PLACEHOLDER, ENVIRONMENT_HEADING, fromName, IMPORTANCE_NAMES, P, STATUS_NAMES, TYPE_NAMES } from './notion-bug-schema';
 import type { DetailsShape } from './notion-blocks-markdown';
 
 export type { DetailsShape };
@@ -15,7 +15,7 @@ export interface NotionBugRow {
   type: BugType | null;
   status: BugStatus;
   importance: BugSeverity | null;
-  area: string | null;
+  areas: string[];
   subAreas: string[];
   owners: { id: string; name: string }[];
   reporterName: string | null;
@@ -51,7 +51,7 @@ export interface RowInput {
   name: string;
   type: BugType;
   importance: BugSeverity;
-  area: string | null;
+  areas: string[];
   subAreas: string[];
   canvasUrl: string | null;
   env: CanvasEnv;
@@ -92,7 +92,8 @@ export function pageToRow(page: any): NotionBugRow {
     type: fromName(TYPE_NAMES, nameOf(prop(page, P.type))),
     status: fromName(STATUS_NAMES, nameOf(prop(page, P.status))) ?? BugStatus.OPEN,
     importance: fromName(IMPORTANCE_NAMES, nameOf(prop(page, P.importance))),
-    area: nameOf(prop(page, P.area)),
+    // A column still typed `select` reads as one area, so a half-migrated database does not blank the field.
+    areas: multi(prop(page, P.area)).length ? multi(prop(page, P.area)) : [nameOf(prop(page, P.area))].filter((n): n is string => !!n),
     subAreas: multi(prop(page, P.subArea)),
     // Names come back only if the integration may read user info; otherwise just ids.
     owners: (prop(page, P.owner)?.people ?? []).map((u: any) => ({ id: String(u?.id ?? ''), name: u?.name || 'Notion user' })),
@@ -144,9 +145,9 @@ export function buildRowProperties(r: RowInput, opts: { occurrencesType: string 
     [P.canvasEnv]: { select: { name: CANVAS_ENV_NAMES[r.env] } },
     [P.reportedOn]: { date: { start: labCalendarDate(r.reportedOn) } },
     [P.sourceBugId]: { rich_text: richTextChunks(r.sourceBugId) },
+    [P.area]: { multi_select: r.areas.map((name) => ({ name })) },
     [P.subArea]: { multi_select: r.subAreas.map((name) => ({ name })) }
   };
-  if (r.area) props[P.area] = { select: { name: r.area } };
   if (r.canvasUrl) props[P.canvasUrl] = { url: r.canvasUrl };
   if (r.canvasVersion) props[P.canvasVer] = { rich_text: richTextChunks(r.canvasVersion) };
   if (r.reporterName) props[P.reporter] = { rich_text: richTextChunks(r.reporterName) };
@@ -163,8 +164,7 @@ export function buildBodyBlocks(details: DetailsShape, type: BugType, userAgent?
   const blocks: any[] = [];
   for (const key of DETAIL_ORDER[type]) {
     const v = details[key]?.trim();
-    if (!v) continue;
-    blocks.push(block('heading_2', DETAIL_HEADINGS[key]), block('paragraph', v));
+    blocks.push(block('heading_2', DETAIL_HEADINGS[key]), block('paragraph', v || EMPTY_DETAIL_PLACEHOLDER));
   }
   blocks.push(block('heading_2', ENVIRONMENT_HEADING), block('paragraph', describeUserAgent(userAgent)));
   return blocks;

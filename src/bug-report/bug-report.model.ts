@@ -96,9 +96,14 @@ export class BugReport {
   @Field(() => BugSeverity, { description: 'Reported severity of the bug', nullable: true })
   severity?: BugSeverity;
 
+  /** Legacy single area; documents filed before multi-select Area still hold it. Read through reportAreas. */
   @Prop({ required: false })
   @Field({ description: 'Page or feature the bug is on (e.g. "SOW generator")', nullable: true })
   area?: string;
+
+  @Prop({ type: [String], default: undefined })
+  @Field(() => [String], { nullable: true, description: 'Areas of the product the report is about' })
+  areas?: string[];
 
   @Prop({ required: false })
   @Field({ description: 'Numbered steps to reproduce', nullable: true })

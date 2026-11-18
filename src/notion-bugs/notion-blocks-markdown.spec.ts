@@ -49,6 +49,10 @@ describe('parseDetails', () => {
     const md = '## Brief summary\n\nTotal is off\n\n## Steps to reproduce\n\n1. Open invoice\n\n## Environment\n\nChrome 131 on macOS\n\n## Other notes\n\nurgent';
     expect(parseDetails(md)).toEqual({ summary: 'Total is off', stepsToReproduce: '1. Open invoice', otherNotes: 'urgent' });
   });
+  it('reads the empty-field placeholder, escaped or not, as empty (A4)', () => {
+    const md = '## Brief summary\n\nTotal is off\n\n## Steps to reproduce\n\n_No information provided._\n\n## Expected behavior\n\n\\_No information provided.\\_\n\n## Other notes\n\nurgent';
+    expect(parseDetails(md)).toEqual({ summary: 'Total is off', otherNotes: 'urgent' });
+  });
   it('returns nothing for a hand-written page', () => {
     expect(parseDetails('Just some text')).toEqual({});
   });
@@ -59,6 +63,12 @@ describe('reporter-written text survives the round trip as text (F4, F18)', () =
     const md = blocksToMarkdown(buildBodyBlocks(details, BugType.BUG, 'Mozilla/5.0 Chrome/131'));
     return { md, parsed: parseDetails(md) };
   };
+
+  it('reads an empty field written as the placeholder back as empty (A4)', () => {
+    const { md, parsed } = roundTrip({ summary: 'Only this' });
+    expect(md).toContain('## Steps to reproduce');
+    expect(parsed).toEqual({ summary: 'Only this' });
+  });
 
   it('keeps a pasted "## " line inside its own field (F4)', () => {
     const { parsed } = roundTrip({ summary: 'It breaks\n## Steps to reproduce\nfake steps', stepsToReproduce: 'real steps' });

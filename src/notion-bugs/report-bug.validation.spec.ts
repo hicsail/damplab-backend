@@ -8,7 +8,7 @@ const base = {
   type: BugType.BUG,
   name: '  Total wrong  ',
   importance: BugSeverity.MAJOR,
-  area: 'Invoicing',
+  areas: ['Invoicing', 'Invoicing'],
   subAreas: ['Invoice', 'Invoice'],
   details: { summary: ' Off by $1 ', stepsToReproduce: '1. Open', expected: '', actual: 'x', proposedIdea: 'nope', otherNotes: null },
   canvasUrl: 'https://canvas.damplab.org/jobs/1',
@@ -22,7 +22,7 @@ describe('normalizeReportInput (R2)', () => {
       type: BugType.BUG,
       name: 'Total wrong',
       importance: BugSeverity.MAJOR,
-      area: 'Invoicing',
+      areas: ['Invoicing'],
       subAreas: ['Invoice'],
       details: { summary: 'Off by $1', stepsToReproduce: '1. Open', actual: 'x' },
       canvasUrl: 'https://canvas.damplab.org/jobs/1',
@@ -37,7 +37,9 @@ describe('normalizeReportInput (R2)', () => {
     ['an empty name', { name: '   ' }, 'Name is required.'],
     ['a long name', { name: 'x'.repeat(121) }, 'Name must be 120 characters or fewer.'],
     ['no summary', { details: { summary: ' ' } }, 'Brief summary is required.'],
-    ['an unknown area', { area: 'Nope' }, "Area must be one of the tracker's areas."],
+    ['no area', { areas: [] }, 'Pick at least one area.'],
+    ['only blank areas', { areas: [' '] }, 'Pick at least one area.'],
+    ['an unknown area', { areas: ['Invoicing', 'Nope'] }, "Area must be one of the tracker's areas."],
     ['an unknown sub-area', { subAreas: ['Nope'] }, 'Unknown sub-area: Nope.'],
     ['a non-URL link', { canvasUrl: 'javascript:alert(1)' }, 'Canvas Link/URL must be a web address.']
   ])('refuses %s', (_label, patch, message) => {
@@ -49,11 +51,11 @@ describe('normalizeReportInput (R2)', () => {
     const ok = `https://canvas.damplab.org/${'a'.repeat(1970)}`;
     expect(normalizeReportInput({ ...base, canvasUrl: ok }, options).canvasUrl).toBe(ok);
   });
-  it('with only fallback options, accepts any non-empty area and sub-area but still needs an area (F14)', () => {
+  it('with only fallback options, accepts any non-empty areas and sub-areas but still needs one area (F14)', () => {
     const lenient = { ...options, lenient: true };
-    const out = normalizeReportInput({ ...base, area: 'Brand new', subAreas: ['Also new'] }, lenient);
-    expect(out).toMatchObject({ area: 'Brand new', subAreas: ['Also new'] });
-    expect(() => normalizeReportInput({ ...base, area: ' ' }, lenient)).toThrow(BadRequestException);
+    const out = normalizeReportInput({ ...base, areas: ['Brand new', 'Other new'], subAreas: ['Also new'] }, lenient);
+    expect(out).toMatchObject({ areas: ['Brand new', 'Other new'], subAreas: ['Also new'] });
+    expect(() => normalizeReportInput({ ...base, areas: [' '] }, lenient)).toThrow(BadRequestException);
   });
   it('accepts no link at all', () => {
     expect(normalizeReportInput({ ...base, canvasUrl: '' }, options).canvasUrl).toBeNull();

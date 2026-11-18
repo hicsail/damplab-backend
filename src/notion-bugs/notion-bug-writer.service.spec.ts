@@ -14,7 +14,7 @@ const input = {
   type: BugType.BUG,
   name: 'Total wrong',
   importance: BugSeverity.MAJOR,
-  area: 'Invoicing',
+  areas: ['Invoicing'],
   subAreas: [],
   details: { summary: 'Off by one' },
   canvasUrl: 'https://canvas/x',
@@ -27,7 +27,7 @@ const savedReport = {
   name: 'Total wrong',
   description: 'Off by one',
   severity: BugSeverity.MAJOR,
-  area: 'Invoicing',
+  areas: ['Invoicing'],
   subAreas: [],
   canvasUrl: 'https://canvas/x',
   canvasVersion: 'v0.10.0',
@@ -110,6 +110,14 @@ describe('reportBug (R3)', () => {
     expect(saved.notionPageId).toBe('page1');
   });
 
+  it('writes a legacy report that only has the single area field as a one-item multi-select (A1)', async () => {
+    const legacy: any = { ...savedReport };
+    delete legacy.areas;
+    const { writer, client } = harness({ report: { ...legacy, area: 'Invoicing' } });
+    await writer.report(input as any, reporter);
+    expect(client.createPage.mock.calls[0][0].properties.Area).toEqual({ multi_select: [{ name: 'Invoicing' }] });
+  });
+
   it('still succeeds, with notionPageId null, when Notion refuses the row', async () => {
     const { writer } = harness({
       createPage: jest.fn(async () => {
@@ -127,21 +135,21 @@ describe('reportBug (R3)', () => {
       })
     });
     bugs.schemaInfo.mockResolvedValue({ areas: ['Invoicing'], subAreas: ['Invoice'], researchGroups: [], occurrencesType: null, title: null, fromDefaults: true });
-    const saved = await writer.report({ ...input, area: 'Brand new area', subAreas: ['Brand new sub'] } as any, reporter);
+    const saved = await writer.report({ ...input, areas: ['Brand new area'], subAreas: ['Brand new sub'] } as any, reporter);
     expect(reports.createReport).toHaveBeenCalledTimes(1);
-    expect(reports.createReport.mock.calls[0][0]).toMatchObject({ area: 'Brand new area', subAreas: ['Brand new sub'] });
+    expect(reports.createReport.mock.calls[0][0]).toMatchObject({ areas: ['Brand new area'], subAreas: ['Brand new sub'] });
     expect(saved.notionPageId).toBeNull();
   });
 
   it('still requires an area when the options are only the defaults (F14)', async () => {
     const { writer, bugs } = harness();
     bugs.schemaInfo.mockResolvedValue({ areas: ['Invoicing'], subAreas: [], researchGroups: [], occurrencesType: null, title: null, fromDefaults: true });
-    await expect(writer.report({ ...input, area: '  ' } as any, reporter)).rejects.toBeInstanceOf(BadRequestException);
+    await expect(writer.report({ ...input, areas: ['  '] } as any, reporter)).rejects.toBeInstanceOf(BadRequestException);
   });
 
   it('refuses an area Notion does not have', async () => {
     const { writer } = harness();
-    await expect(writer.report({ ...input, area: 'Nope' } as any, reporter)).rejects.toBeInstanceOf(BadRequestException);
+    await expect(writer.report({ ...input, areas: ['Nope'] } as any, reporter)).rejects.toBeInstanceOf(BadRequestException);
   });
 });
 

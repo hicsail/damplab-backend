@@ -1,4 +1,4 @@
-import { DETAIL_HEADINGS, DetailKey } from './notion-bug-schema';
+import { DETAIL_HEADINGS, DetailKey, EMPTY_DETAIL_PLACEHOLDER } from './notion-bug-schema';
 import { richTextToPlain as plain } from './notion-bug.mapper';
 
 export interface NotionBlock {
@@ -121,6 +121,9 @@ export function blocksToMarkdown(blocks: NotionBlock[], depth = 0): string {
 
 const HEADING_TO_KEY: Record<string, DetailKey> = Object.fromEntries((Object.keys(DETAIL_HEADINGS) as DetailKey[]).map((k) => [DETAIL_HEADINGS[k].toLowerCase(), k])) as Record<string, DetailKey>;
 
+/** The empty-field placeholder (A4), as written or as read back through escapeMarkdown. */
+const isPlaceholder = (v: string): boolean => v === EMPTY_DETAIL_PLACEHOLDER || v === escapeMarkdown(EMPTY_DETAIL_PLACEHOLDER);
+
 /** The `##` sections Canvas writes (R3), read back. Unknown headings (Environment, staff edits) are ignored. */
 export function parseDetails(markdown: string): DetailsShape {
   const parts = String(markdown ?? '').split(/^## +(.+)$/m);
@@ -128,7 +131,7 @@ export function parseDetails(markdown: string): DetailsShape {
   for (let i = 1; i < parts.length; i += 2) {
     const key = HEADING_TO_KEY[parts[i].trim().toLowerCase()];
     const value = (parts[i + 1] ?? '').trim();
-    if (key && value && out[key] === undefined) out[key] = value;
+    if (key && value && !isPlaceholder(value) && out[key] === undefined) out[key] = value;
   }
   return out;
 }

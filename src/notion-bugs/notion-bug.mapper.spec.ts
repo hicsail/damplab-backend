@@ -14,7 +14,7 @@ const page = {
     Type: { type: 'select', select: { name: 'Bug' } },
     Status: { type: 'status', status: { name: 'In progress' } },
     Importance: { type: 'select', select: { name: 'Major' } },
-    Area: { type: 'select', select: { name: 'Invoicing' } },
+    Area: { type: 'multi_select', multi_select: [{ name: 'Invoicing' }, { name: 'Jobs' }] },
     'Sub-area': { type: 'multi_select', multi_select: [{ name: 'Invoice' }] },
     Owner: { type: 'people', people: [{ id: 'u1', name: 'Dana' }, { id: 'u2' }] },
     Reporter: { type: 'rich_text', rich_text: rt('Pat Client') },
@@ -44,7 +44,7 @@ describe('pageToRow', () => {
       type: BugType.BUG,
       status: BugStatus.IN_PROGRESS,
       importance: BugSeverity.MAJOR,
-      area: 'Invoicing',
+      areas: ['Invoicing', 'Jobs'],
       subAreas: ['Invoice'],
       owners: [
         { id: 'u1', name: 'Dana' },
@@ -82,7 +82,7 @@ describe('writing a row (R3)', () => {
     name: 'Invoice total wrong',
     type: BugType.BUG,
     importance: BugSeverity.MAJOR,
-    area: 'Invoicing',
+    areas: ['Invoicing', 'Jobs'],
     subAreas: ['Invoice'],
     canvasUrl: 'https://canvas/x',
     env: CanvasEnv.PROD,
@@ -122,6 +122,7 @@ describe('writing a row (R3)', () => {
         'Type'
       ].sort()
     );
+    expect(props.Area).toEqual({ multi_select: [{ name: 'Invoicing' }, { name: 'Jobs' }] });
     expect(props.Status).toEqual({ status: { name: 'Open' } });
     expect(props.Type).toEqual({ select: { name: 'Bug' } });
     expect(props.Importance).toEqual({ select: { name: 'Major' } });
@@ -140,19 +141,33 @@ describe('writing a row (R3)', () => {
     expect(richTextChunks('')).toEqual([]);
   });
 
-  it('writes one ## section per filled field, in order, then Environment', () => {
+  it('writes every heading for the type, in order, with a placeholder for an empty field, then Environment (A4)', () => {
     const blocks = buildBodyBlocks(
       { summary: 'Total is off', expected: '$10', proposedIdea: 'ignored for bugs', otherNotes: '' },
       BugType.BUG,
       'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
     );
     const text = blocks.map((b: any) => `${b.type}:${b[b.type].rich_text.map((t: any) => t.text.content).join('')}`);
-    expect(text).toEqual(['heading_2:Brief summary', 'paragraph:Total is off', 'heading_2:Expected behavior', 'paragraph:$10', 'heading_2:Environment', 'paragraph:Chrome 131 on macOS']);
+    const none = 'paragraph:_No information provided._';
+    expect(text).toEqual([
+      'heading_2:Brief summary',
+      'paragraph:Total is off',
+      'heading_2:Steps to reproduce',
+      none,
+      'heading_2:Expected behavior',
+      'paragraph:$10',
+      'heading_2:Actual behavior',
+      none,
+      'heading_2:Other notes',
+      none,
+      'heading_2:Environment',
+      'paragraph:Chrome 131 on macOS'
+    ]);
   });
 
   it('uses the Feature sections for a feature', () => {
     const blocks = buildBodyBlocks({ summary: 'Export', proposedIdea: 'CSV button', stepsToReproduce: 'n/a' }, BugType.FEATURE, null);
-    expect(blocks.filter((b: any) => b.type === 'heading_2').map((b: any) => b.heading_2.rich_text[0].text.content)).toEqual(['Brief summary', 'Proposed idea', 'Environment']);
+    expect(blocks.filter((b: any) => b.type === 'heading_2').map((b: any) => b.heading_2.rich_text[0].text.content)).toEqual(['Brief summary', 'Proposed idea', 'Other notes', 'Environment']);
   });
 });
 

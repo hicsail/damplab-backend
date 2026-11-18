@@ -12,6 +12,7 @@ import { buildBodyBlocks, buildRowProperties, fileNameFromKey, NotionBugRow, pag
 import { assertBugFiles, MAX_COMMENT_FILES, MAX_REPORT_FILES } from './bug-file-rules';
 import { normalizeReportInput } from './report-bug.validation';
 import { commentAccess, commentKeyPrefix, isBugStaff, reportBelongsTo, reporterTierLabel, toBugItem } from './bug-visibility';
+import { reportAreas } from '../bug-report/bug-report-areas';
 import { NotionBugsService } from './notion-bugs.service';
 import { BugComment, BugItem, ReportBugInput } from './notion-bugs.dto';
 
@@ -72,7 +73,7 @@ export class NotionBugWriterService {
             name: report.name || report.description.slice(0, 120),
             type,
             importance: report.severity ?? BugSeverity.MINOR,
-            area: report.area ?? null,
+            areas: reportAreas(report),
             subAreas: report.subAreas ?? [],
             canvasUrl: report.canvasUrl ?? null,
             env: this.settings.env!,
