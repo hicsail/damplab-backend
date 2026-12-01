@@ -30,6 +30,13 @@ describe('BugResolvedNotifier (R10)', () => {
     expect(notifications.markEmailSent).toHaveBeenCalledWith('n1');
   });
 
+  it("links a merged child's reporter to their own row, not the parent, which is a summary (F33, A7)", async () => {
+    const { notifier, notifications, email } = harness();
+    await notifier.notify({ ...report, notionPageId: 'child-page' }, row);
+    expect(notifications.createIdempotent.mock.calls[0][0].link).toBe('/bugs?id=child-page');
+    expect(email.send.mock.calls[0][0].link).toBe('/bugs?id=child-page');
+  });
+
   it('logs and swallows a failure after the email was handed off, so the claim is not released (F22)', async () => {
     const { notifier, notifications, email } = harness();
     notifications.markEmailSent.mockRejectedValueOnce(new Error('mongo down'));

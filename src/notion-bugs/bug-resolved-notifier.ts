@@ -19,7 +19,8 @@ export class BugResolvedNotifier {
     const name = report.name || row.name;
     const title = `Your report "${name}" was marked resolved`;
     const message = `The DAMP Lab team marked "${name}" resolved. Open it in Canvas to see the outcome, or comment if it is still happening.`;
-    const link = `/bugs?id=${encodeURIComponent(row.id)}`;
+    // A merged parent is only a summary for its children's reporters (A7): link their own row when it is in Notion.
+    const link = `/bugs?id=${encodeURIComponent(report.notionPageId || row.id)}`;
     const prefs = await this.notifications.getPreferences(recipientSub);
 
     let doc: any = null;
