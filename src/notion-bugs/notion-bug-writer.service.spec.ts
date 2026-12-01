@@ -42,7 +42,7 @@ const savedReport = {
 const row = (env: string): ReturnType<typeof pageToRow> =>
   pageToRow({ id: 'page-1', last_edited_time: '2026-11-12T00:00:00Z', parent: { data_source_id: 'ds-1' }, properties: { 'Canvas Env': { type: 'select', select: { name: env } } } });
 
-function harness(over: { report?: any; rowEnv?: string; isMine?: boolean; staff?: boolean; createPage?: jest.Mock; existingFiles?: any[]; existingRows?: any[] } = {}): any {
+function harness(over: { report?: any; rowEnv?: string; isMine?: boolean; viaParent?: boolean; staff?: boolean; createPage?: jest.Mock; existingFiles?: any[]; existingRows?: any[] } = {}): any {
   const report = { ...savedReport, ...(over.report ?? {}) };
   const client: any = {
     createPage: over.createPage ?? jest.fn(async () => ({ id: 'page-1' })),
@@ -67,7 +67,7 @@ function harness(over: { report?: any; rowEnv?: string; isMine?: boolean; staff?
     rowForUser: jest.fn(async () => ({
       row: row(over.rowEnv ?? 'Prod'),
       viewer: { staff: !!over.staff, env: CanvasEnv.PROD, myReportIds: new Set(['r1']) },
-      scope: { isMine: over.isMine ?? true, viaParent: false }
+      scope: { isMine: over.isMine ?? true, viaParent: !!over.viaParent }
     }))
   };
   let claimed = false;
@@ -267,6 +267,15 @@ describe('comments (R6, R8)', () => {
     const { writer, client } = harness({ rowEnv: 'Staging', staff: true });
     await expect(writer.addComment('page-1', 'hi', [], reporter)).rejects.toThrow(new ForbiddenException('Comment on this from Staging'));
     expect(client.createComment).not.toHaveBeenCalled();
+  });
+
+  it('refuses comments and comment uploads on a merged parent the caller only sees through their own report (A7)', async () => {
+    const { writer, client, attachments } = harness({ isMine: false, viaParent: true });
+    const msg = 'Comment on your own report, which was merged into this one';
+    await expect(writer.addComment('page-1', 'hi', [], reporter)).rejects.toThrow(new ForbiddenException(msg));
+    await expect(writer.commentUploadUrls('page-1', [{ filename: 'a.png', contentType: 'image/png', size: 2 }], reporter)).rejects.toThrow(new ForbiddenException(msg));
+    expect(client.createComment).not.toHaveBeenCalled();
+    expect(attachments.createPresignedUploadAt).not.toHaveBeenCalled();
   });
 
   it('refuses empty, overlong, too many files, and keys from another row', async () => {

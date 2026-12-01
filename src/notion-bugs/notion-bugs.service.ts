@@ -26,6 +26,7 @@ const SCHEMA_TTL_MS = 5 * 60 * 1000;
 const LIMIT_TTL_MS = 10 * 60 * 1000;
 const STATUS_TTL_MS = 60 * 1000;
 const BLOCK_FETCH_BUDGET = 25;
+const isSummaryOnly = (viewer: BugViewer, scope: RowScope): boolean => !viewer.staff && scope.viaParent && !scope.isMine;
 const UNAVAILABLE = 'The bug tracker is not available right now. Please try again in a minute.';
 
 /** Reads from the Notion Bug Triage data source, scoped to the caller (R4). Never writes. */
@@ -120,7 +121,8 @@ export class NotionBugsService {
     const scoped = scopeRows(rows, viewer);
     const ownEnvIds = scoped.filter((s) => s.row.canvasEnv === viewer.env && s.row.sourceBugId).map((s) => s.row.sourceBugId as string);
     const summaries = await this.reports.summariesByIds(ownEnvIds);
-    return scoped.map((s) => toBugItem(s.row, viewer, s, (s.row.canvasEnv === viewer.env && s.row.sourceBugId && summaries.get(s.row.sourceBugId)) || null));
+    // A merged parent is a summary for the caller (A7): never another person's text.
+    return scoped.map((s) => toBugItem(s.row, viewer, s, (isSummaryOnly(viewer, s) ? null : s.row.canvasEnv === viewer.env && s.row.sourceBugId && summaries.get(s.row.sourceBugId)) || null));
   }
 
   /** One row, fresh from Notion, if the caller may see it. Missing, foreign and hidden all look the same (D8). */
@@ -162,6 +164,10 @@ export class NotionBugsService {
   /** R8: body, files and comments fetched live, never cached (Notion file URLs expire). */
   async detailForUser(id: string, user: User): Promise<BugItemDetail> {
     const { row, viewer, scope } = await this.rowForUser(id, user);
+    if (isSummaryOnly(viewer, scope)) {
+      // A7: no body, files or comments, and no Notion call for them.
+      return { item: toBugItem(row, viewer, scope, null), bodyMarkdown: '', details: parseDetails(''), files: [], comments: [] };
+    }
     let blocks: NotionBlock[];
     let comments: any[];
     try {

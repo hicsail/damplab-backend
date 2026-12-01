@@ -95,6 +95,22 @@ describe('NotionBugsService reads', () => {
     expect(detail.item).toMatchObject({ id: 'p-parent', isMine: false, canComment: false });
   });
 
+  it('gives a merged parent no body, files, comments or summary, and never asks Notion for them (A7)', async () => {
+    const { service, client: c } = harness([page('p-mine', 'Staging', 'r1', { parent: 'p-parent' }), page('p-parent', 'Staging', 'r9')]);
+    const detail = await service.detailForUser('p-parent', client);
+    expect(detail).toMatchObject({ bodyMarkdown: '', details: {}, files: [], comments: [] });
+    expect(detail.item).toMatchObject({ mergedParent: true, summary: null, canComment: false });
+    expect(c.listBlockChildren).not.toHaveBeenCalled();
+    expect(c.listComments).not.toHaveBeenCalled();
+  });
+
+  it('lists a merged parent with no summary even when its source report is in this Mongo (A7)', async () => {
+    const { service } = harness([page('p-mine', 'Staging', 'r1', { parent: 'p-parent' }), page('p-parent', 'Staging', 'r9')]);
+    const items = await service.listForUser(client);
+    expect(items.find((i) => i.id === 'p-parent')).toMatchObject({ mergedParent: true, summary: null });
+    expect(items.find((i) => i.id === 'p-mine')).toMatchObject({ mergedParent: false, summary: 'summary r1' });
+  });
+
   it('returns the body, parsed details and the live comment thread (R8)', async () => {
     const { service, client: c } = harness();
     const detail = await service.detailForUser('p-mine', client);

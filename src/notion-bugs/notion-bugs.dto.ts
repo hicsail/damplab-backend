@@ -62,6 +62,7 @@ export class BugItem {
   @Field(() => String, { nullable: true, description: 'Staff only' }) notionUrl?: string | null;
   @Field(() => String, { nullable: true, description: 'Staff only, migrated rows' }) clickupUrl?: string | null;
   @Field() isMine: boolean;
+  @Field({ description: 'True when the caller sees this row only because their own report was merged into it; everything but name, status and occurrences is withheld.' }) mergedParent: boolean;
   @Field() canComment: boolean;
   @Field(() => String, { nullable: true }) commentBlockedReason?: string | null;
   @Field(() => String, { nullable: true, description: 'Brief summary when this Canvas holds the report (D3)' }) summary?: string | null;

@@ -67,6 +67,42 @@ export function commentKeyPrefix(pageId: string): string {
 
 export function toBugItem(row: NotionBugRow, viewer: BugViewer, scope: RowScope, summary: string | null): BugItem {
   const access = commentAccess(row, viewer, scope);
+  // A7: a parent seen only through the caller's own merged report is a summary: name, type (it picks the drawer
+  // layout), status and occurrences. Everything else stays server-side.
+  if (!viewer.staff && scope.viaParent && !scope.isMine) {
+    return {
+      id: row.id,
+      name: row.name,
+      type: row.type,
+      status: row.status,
+      importance: null,
+      areas: [],
+      subAreas: [],
+      owners: [],
+      reporterName: null,
+      reporterRole: null,
+      researchGroups: [],
+      epic: null,
+      userStory: null,
+      canvasEnv: null,
+      canvasVersion: null,
+      canvasUrl: null,
+      occurrences: row.occurrences,
+      parentId: null,
+      subItemIds: [],
+      sourceBugId: null,
+      reportedOn: null,
+      closedOn: null,
+      updatedAt: row.updatedAt,
+      notionUrl: null,
+      clickupUrl: null,
+      isMine: false,
+      mergedParent: true,
+      canComment: false,
+      commentBlockedReason: 'Comment on your own report, which was merged into this one',
+      summary: null
+    };
+  }
   // Someone else's name and tier never reach a non-staff caller; that includes the parent a report was merged into.
   const others = !viewer.staff && !scope.isMine;
   return {
@@ -96,6 +132,7 @@ export function toBugItem(row: NotionBugRow, viewer: BugViewer, scope: RowScope,
     notionUrl: viewer.staff ? row.url : null,
     clickupUrl: viewer.staff ? row.clickupUrl : null,
     isMine: scope.isMine,
+    mergedParent: false,
     canComment: access.canComment,
     commentBlockedReason: access.reason,
     summary

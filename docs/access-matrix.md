@@ -74,7 +74,9 @@ access group. See `damplab-backend/src/pricing/pricing-groups.ts`.
 > **Bug rows are scoped server-side.** `/bugs` is a baseline page: `bugItems`/`bugItem` return only
 > the caller's own reports in this Canvas env (plus the parent a report was merged into), and every
 > row only to holders of `bugbacklog:view`. Comments are refused on rows of another env. The raw
-> `bugReports`/`bugReportById` queries require `bugbacklog:view`.
+> `bugReports`/`bugReportById` queries require `bugbacklog:view`. A parent seen only because the caller's
+> own report was merged into it (`BugItem.mergedParent`) is a summary: name, type, status and occurrences;
+> body, files, comments, summary and every other field are withheld server-side (A7).
 
 `internal-fields:read` is **enforced** as of the catalog work. Without it:
 

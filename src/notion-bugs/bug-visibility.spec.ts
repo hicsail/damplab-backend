@@ -60,6 +60,74 @@ describe('toBugItem hides other people from non-staff (F11)', () => {
   });
 });
 
+describe('a merged parent is a summary for its children reporters (A7)', () => {
+  const parent = pageToRow({
+    id: 'parent-1',
+    url: 'https://notion.so/parent-1',
+    last_edited_time: '2026-11-10T00:00:00Z',
+    parent: { data_source_id: 'ds' },
+    properties: {
+      Name: { type: 'title', title: [{ plain_text: 'Parent bug' }] },
+      Type: { type: 'select', select: { name: 'Bug' } },
+      Status: { type: 'status', status: { name: 'In progress' } },
+      Occurrences: { type: 'number', number: 3 },
+      Importance: { type: 'select', select: { name: 'Major' } },
+      Area: { type: 'select', select: { name: 'Jobs' } },
+      Owner: { type: 'people', people: [{ id: 'u1', name: 'Dana' }] },
+      Reporter: { type: 'rich_text', rich_text: [{ plain_text: 'Dana Other' }] },
+      Epic: { type: 'rich_text', rich_text: [{ plain_text: 'An epic' }] },
+      'Canvas Link/URL': { type: 'url', url: 'https://canvas/x' },
+      'Source Bug ID': { type: 'rich_text', rich_text: [{ plain_text: 'other' }] },
+      'Canvas Env': { type: 'select', select: { name: 'Staging' } },
+      'Parent item': { type: 'relation', relation: [{ id: 'gp' }] },
+      'Sub-items': { type: 'relation', relation: [{ id: 'kid' }] }
+    }
+  });
+  it('returns only name, type, status and occurrences, and flags mergedParent', () => {
+    // the fixture really holds what must be withheld
+    expect(parent).toMatchObject({ importance: 'MAJOR', areas: ['Jobs'], epic: 'An epic', canvasUrl: 'https://canvas/x', parentId: 'gp', subItemIds: ['kid'] });
+    expect(parent.owners).toHaveLength(1);
+    const item = toBugItem(parent, client, { isMine: false, viaParent: true }, 'leaky summary');
+    expect(item).toMatchObject({
+      id: 'parent-1',
+      name: 'Parent bug',
+      type: parent.type,
+      status: parent.status,
+      occurrences: parent.occurrences,
+      mergedParent: true,
+      isMine: false,
+      canComment: false,
+      commentBlockedReason: 'Comment on your own report, which was merged into this one',
+      summary: null,
+      parentId: null,
+      importance: null,
+      areas: [],
+      subAreas: [],
+      owners: [],
+      researchGroups: [],
+      subItemIds: [],
+      reporterName: null,
+      reporterRole: null,
+      epic: null,
+      userStory: null,
+      canvasEnv: null,
+      canvasVersion: null,
+      canvasUrl: null,
+      sourceBugId: null,
+      reportedOn: null,
+      closedOn: null,
+      notionUrl: null,
+      clickupUrl: null
+    });
+  });
+  it('is false for the callers own row and for staff, which stay in full', () => {
+    expect(toBugItem(parent, client, { isMine: true, viaParent: false }, 's').mergedParent).toBe(false);
+    const asStaff = toBugItem(parent, staff, { isMine: false, viaParent: true }, 's');
+    expect(asStaff).toMatchObject({ mergedParent: false, summary: 's', epic: 'An epic', canvasUrl: 'https://canvas/x' });
+    expect(toBugItem(parent, staff, { isMine: false, viaParent: false }, null).mergedParent).toBe(false);
+  });
+});
+
 describe('comment access (R6, D5)', () => {
   it('lets anyone comment on a visible row in their own env', () => {
     expect(commentAccess(rows[0], client, { isMine: true, viaParent: false })).toEqual({ canComment: true, reason: null });
