@@ -67,6 +67,15 @@ export class SowVersionAdjustmentInput {
 }
 
 @InputType()
+export class SowLineOverrideInput {
+  @Field(() => ID)
+  nodeId: string;
+
+  @Field(() => Float)
+  unitCost: number;
+}
+
+@InputType()
 export class SowInputsInput {
   @Field({ nullable: true, defaultValue: '' })
   projectManager?: string;
@@ -97,6 +106,11 @@ export class SowInputsInput {
 
   @Field(() => [SowVersionAdjustmentInput], { nullable: true, defaultValue: [] })
   adjustments?: SowVersionAdjustmentInput[];
+
+  // No defaultValue, unlike `adjustments`: an omitted list must stay undefined so the
+  // stored overrides are kept. A default of [] would wipe every override.
+  @Field(() => [SowLineOverrideInput], { nullable: true, description: 'Per-SOW unit prices, one per job step. Omitted keeps the stored list; [] clears it.' })
+  lineOverrides?: SowLineOverrideInput[];
 
   @Field({ nullable: true, defaultValue: false, description: 'Preview the refreshed Fee Schedule figures rather than the ones carried forward from the current version.' })
   refreshFeeSchedule?: boolean;

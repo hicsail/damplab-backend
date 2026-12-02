@@ -2,7 +2,7 @@ import { Schema, Prop, SchemaFactory } from '@nestjs/mongoose';
 import { Document } from 'mongoose';
 import mongoose from 'mongoose';
 import { Field, ObjectType, ID, Int, Float, registerEnumType } from '@nestjs/graphql';
-import { SOWStatus, SOWAdjustmentType, SOWAdjustmentCategory } from './sow.model';
+import { SOWStatus, SOWAdjustmentType, SOWAdjustmentCategory, SowLineOverride } from './sow.model';
 import { PricingDetail } from '../pricing/pricing.model';
 import { ActivityEventType } from '../activity/activity-event.model';
 
@@ -158,6 +158,18 @@ export class SowVersionService {
   @Prop({ type: [{ type: mongoose.Schema.Types.Mixed }], required: false })
   @Field(() => [PricingDetail], { nullable: true, description: 'How unitCost was arrived at, for parameter-priced lines. Absent where there is nothing to itemise.' })
   pricingDetails?: PricingDetail[];
+
+  @Prop({ required: false })
+  @Field(() => ID, { nullable: true, description: 'The job step (workflow node) this line prices. Absent on lines written before node ids were recorded.' })
+  nodeId?: string;
+
+  @Prop({ required: false })
+  @Field(() => Float, { nullable: true, description: 'The catalog unit price this line replaces. Set only on a line priced on this SOW; null without internal-fields:read.' })
+  catalogUnitCost?: number;
+
+  @Prop({ required: false })
+  @Field(() => Float, { nullable: true, description: 'The catalog line total this line replaces. Set only on a line priced on this SOW; null without internal-fields:read.' })
+  catalogCost?: number;
 }
 
 @Schema({ _id: false })
@@ -239,6 +251,12 @@ export class SowVersionInputs {
   @Prop({ type: [mongoose.Schema.Types.Mixed], default: [] })
   @Field(() => [SowVersionAdjustment])
   adjustments: SowVersionAdjustment[];
+
+  // TS-optional (decision D2) so existing literals compile; GraphQL non-null through
+  // SowVersionInputsFieldsResolver, which reads a pre-override version as [].
+  @Prop({ type: [mongoose.Schema.Types.Mixed], default: [] })
+  @Field(() => [SowLineOverride], { description: 'Per-SOW unit prices, one per job step, frozen with this version. Empty on versions written before line prices could be edited.' })
+  lineOverrides?: SowLineOverride[];
 
   @Prop({ required: true, default: 0 })
   @Field(() => Float)

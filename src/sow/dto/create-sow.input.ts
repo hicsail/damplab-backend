@@ -109,6 +109,9 @@ export class SOWServiceInput {
 
   @Field({ description: 'Category of the service' })
   category: string;
+
+  /** Set by the server in collectSowServiceInputs; never accepted from the wire. */
+  nodeId?: string;
 }
 
 @InputType()

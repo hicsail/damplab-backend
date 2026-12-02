@@ -6,6 +6,7 @@ import { SOWService } from './sow.service';
 import { SowVersionService } from './sow-version.service';
 import { SOWResolver } from './sow.resolver';
 import { SowVersionFieldsResolver } from './sow-version-fields.resolver';
+import { SowServiceLineFieldsResolver, SowVersionServiceLineFieldsResolver, SowVersionInputsFieldsResolver } from './sow-line-fields.resolver';
 import { JobModule } from '../job/job.module';
 import { WorkflowModule } from '../workflow/workflow.module';
 import { DampLabServicesModule } from '../services/damplab-services.module';
@@ -35,7 +36,7 @@ import { KeycloakModule } from '../keycloak/keycloak.module';
     // customer's job thread is the only channel they actually read.
     forwardRef(() => CommentModule)
   ],
-  providers: [SOWService, SowVersionService, SOWResolver, SowVersionFieldsResolver],
+  providers: [SOWService, SowVersionService, SOWResolver, SowVersionFieldsResolver, SowServiceLineFieldsResolver, SowVersionServiceLineFieldsResolver, SowVersionInputsFieldsResolver],
   exports: [SOWService, SowVersionService]
 })
 export class SOWModule {}
