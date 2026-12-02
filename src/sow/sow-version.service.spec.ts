@@ -462,3 +462,21 @@ describe('contract lifecycle blocker guidance', () => {
     expect(SowVersionService.blockerMessage([DocumentBlocker.UNSENT_DRAFT])).toMatch(/Revert to the signed version/);
   });
 });
+
+describe('node ids and fingerprints (19)', () => {
+  const line = { serviceId: 's1', name: 'PCR', cost: 200, unitCost: 50, multiplier: 4 };
+
+  it('leaves both fingerprints unchanged when lines gain node ids', () => {
+    const withIds = [{ ...line, nodeId: 'n0' }];
+    expect(SowVersionService.jobBillingFingerprint(withIds as any, 'INTERNAL_CUSTOMERS')).toBe(SowVersionService.jobBillingFingerprint([line] as any, 'INTERNAL_CUSTOMERS'));
+    const base = { adjustments: [], baseCost: 200, totalCost: 200, estimatedEquipmentCost: 0, customerCategory: 'INTERNAL_CUSTOMERS' } as any;
+    expect(SowVersionService.billingFingerprint({ ...base, services: withIds })).toBe(SowVersionService.billingFingerprint({ ...base, services: [line] }));
+  });
+
+  it('projects the node id and catalog figures onto version lines', () => {
+    const [projected] = SowVersionService.toServiceLines([
+      { _id: 's1', serviceId: 's1', nodeId: 'n0', name: 'PCR', description: '', cost: 160, unitCost: 40, multiplier: 4, category: 'c', catalogUnitCost: 50, catalogCost: 200 }
+    ] as any);
+    expect(projected).toMatchObject({ nodeId: 'n0', catalogUnitCost: 50, catalogCost: 200 });
+  });
+});

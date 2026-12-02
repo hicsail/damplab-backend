@@ -123,6 +123,7 @@ export class SowVersionService {
   static toServiceLines(services: SOW['services'] | null | undefined): SowVersionInputs['services'] {
     return (services ?? []).map((s) => ({
       serviceId: String(s.serviceId ?? s._id ?? ''),
+      ...(s.nodeId != null ? { nodeId: String(s.nodeId) } : {}),
       name: s.name ?? 'Service',
       description: s.description ?? '',
       cost: Number(s.cost ?? 0),
@@ -134,7 +135,9 @@ export class SowVersionService {
       category: s.category ?? '',
       // Same reason: the invoice explains a parameter-priced line from these
       // rows, and a version that dropped them would bill an unexplained total.
-      pricingDetails: s.pricingDetails
+      pricingDetails: s.pricingDetails,
+      ...(s.catalogUnitCost != null ? { catalogUnitCost: s.catalogUnitCost } : {}),
+      ...(s.catalogCost != null ? { catalogCost: s.catalogCost } : {})
     }));
   }
 

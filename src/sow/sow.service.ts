@@ -187,6 +187,7 @@ export class SOWService {
         return {
           _id: service.id,
           serviceId: service.id,
+          ...(service.nodeId ? { nodeId: String(service.nodeId) } : {}),
           name: service.name,
           description: equipmentLineDescription(service.description, service.formData),
           cost,
@@ -265,6 +266,12 @@ export class SOWService {
    * onto the SOW, and the accept-before-send gate fingerprints them to decide
    * whether the spec still matches what staff accepted. Lives here rather than
    * on JobResolver because both of those callers need it and neither owns it.
+   *
+   * Stored name, description and category carry over by node id. A core written
+   * before node ids existed falls back to position. In a partly linked core (a
+   * save links only the steps it is certain of), an id-less stored line goes to
+   * the next step of its own service, and a line that carries an id is never
+   * taken by position.
    */
   async collectSowServiceInputs(job: Job, existingServices: any[] = []): Promise<any[]> {
     const orderedNodes: any[] = [];
@@ -284,12 +291,28 @@ export class SOWService {
       }
     }
 
+    // Where each node's stored name, description and category come from.
+    const anyIds = existingServices.some((s) => s?.nodeId != null);
+    const byNode = new Map<string, any>();
+    const unlinked = new Map<string, any[]>();
+    if (anyIds) {
+      for (const s of existingServices) {
+        if (s?.nodeId != null) {
+          byNode.set(String(s.nodeId), s);
+        } else if (s) {
+          const key = String(s.serviceId ?? s._id ?? '');
+          unlinked.set(key, [...(unlinked.get(key) ?? []), s]);
+        }
+      }
+    }
+
     return orderedNodes.map((node: any, idx: number) => {
-      const existing = existingServices[idx];
       const serviceId = String(node.service?._id ?? node.service);
+      const existing = anyIds ? byNode.get(String(node._id)) ?? unlinked.get(serviceId)?.shift() : existingServices[idx];
 
       return {
         id: serviceId,
+        nodeId: String(node._id),
         name: existing?.name ?? node.label ?? 'Service',
         description: existing?.description ?? node.label ?? 'Service',
         // A line total, and only that. `node.price` is what calculateServiceCost
