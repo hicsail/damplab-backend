@@ -976,6 +976,14 @@ export class SowVersionService {
       if (!updated) {
         throw new ConflictException('This SOW changed while the draft was being discarded. Reload and try again.');
       }
+
+      // The draft's save wrote its billing into the SOW's core, so discarding it must
+      // put back the billing of the version that is current again. Otherwise the core
+      // disagrees with that version, and a restored signed version reads as out of
+      // date, which blocks countersigning.
+      if (newest) {
+        await this.sowService.applyDocumentBilling(sowId, { adjustments: (newest.inputs?.adjustments ?? []) as any, lineOverrides: newest.inputs?.lineOverrides ?? [] });
+      }
     } else {
       updated = sow;
     }

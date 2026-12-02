@@ -1084,6 +1084,26 @@ describe('discardDraft', () => {
 });
 
 describe('restoreSignedVersion', () => {
+  it('puts back the signed version’s adjustments and line prices, so it can still be countersigned (F2)', async () => {
+    const h = makeHarness();
+    realisticBilling(h);
+    await h.service.sendToCustomer(SOW_ID, staff);
+    await h.service.sign(SOW_ID, { versionNumber: h.sow.activeVersionNumber, name: 'Jane', consentedGroups: fullConsent }, owner);
+    const signedNumber = h.sow.activeVersionNumber;
+    const draft = saveInput(h.sow.currentVersionNumber, 'try a rush fee');
+    draft.inputs.adjustments = [{ type: SOWAdjustmentType.ADDITIONAL_COST, description: 'Rush', amount: 25 }];
+    await h.service.saveVersion(SOW_ID, draft, staff);
+    expect(h.sow.pricing.adjustments).toHaveLength(1);
+
+    await h.service.restoreSignedVersion(SOW_ID, signedNumber);
+
+    expect(h.sow.pricing.adjustments).toEqual([]);
+    expect(h.sow.pricing.lineOverrides).toEqual([]);
+    const gate = await h.service.actionGate(SOW_ID);
+    expect(gate.countersignBlockers).not.toContain(DocumentBlocker.DOCUMENT_STALE);
+    expect(gate.canCountersign).toBe(true);
+  });
+
   it('discards drafts above the signed version so staff can countersign it', async () => {
     const { service, sow, versions } = makeHarness();
     await service.sendToCustomer(SOW_ID, staff);
