@@ -9,7 +9,7 @@ import { Job } from '../job/job.model';
 import { DampLabServices } from '../services/damplab-services.services';
 import { calculateServiceCostBreakdown, equipmentLineDescription, extractRunCount, splitContractedLines, sumLineCosts, CustomerCategory } from '../pricing/service-pricing.util';
 import { SowVersionService } from './sow-version.service';
-import { applyLineOverrides, linkLineNodeIds, overridesOnLines, JobStep, LineOverride } from './line-overrides';
+import { applyLineOverrides, byNodeId, linkLineNodeIds, overridesOnLines, sameLineOverrides, JobStep, LineOverride } from './line-overrides';
 import { SowVersionInputs, SowPeriod } from './sow-version.model';
 import { labCalendarDay, adjustmentAmount, adjustmentMultiplier, periodOfPerformanceSpan } from './sow-field-calculator';
 import { equipmentSeedPeriods } from './sow-equipment-seed';
@@ -517,13 +517,16 @@ export class SOWService {
    * Service lines still come from the job spec — the thing the customer proposed
    * and the lab accepted — via transformServices on the workflow sync path. But
    * the SOW may price a line itself through `pricing.lineOverrides`, and this
-   * method is where that list is written and applied. `services` is therefore
-   * written exactly when a list is sent; an adjustments-only save leaves the
+   * method is where that list is written and applied. It writes only what the
+   * save changed: `services` only when applying the list moved at least one
+   * line, and `pricing.lineOverrides` only when the kept list differs from the
+   * stored one (ignoring order; an absent stored list equals []). An
+   * adjustments-only save, or one that repeats the stored prices, leaves the
    * lines alone, so a sync cannot be clobbered mid-edit.
    *
    * A sent list keeps only the overrides whose node is on the document (an
    * override for a step that left the job is dropped silently). Callers pass
-   * already-normalised lists.
+   * already-normalised lists; the stored list is kept sorted by node id.
    *
    * baseCost and totalCost are derived here, only from the lines the SOW holds.
    */
@@ -532,10 +535,21 @@ export class SOWService {
     if (!sow) throw new NotFoundException(`SOW with ID ${sowId} not found`);
 
     let services = sow.services ?? [];
+    let writeServices = false;
     let lineOverrides: LineOverride[] | undefined;
     if (changes.lineOverrides) {
-      lineOverrides = overridesOnLines(changes.lineOverrides, services as any);
-      services = applyLineOverrides(services as any[], lineOverrides) as typeof services;
+      const kept = overridesOnLines(changes.lineOverrides, services as any).sort(byNodeId);
+      // applyLineOverrides hands back a line it did not change by reference, so a save
+      // that moves no price writes no lines, and cannot overwrite a sync that landed
+      // since the read above.
+      const priced = applyLineOverrides(services as any[], kept) as typeof services;
+      if (priced.some((line, i) => line !== services[i])) {
+        services = priced;
+        writeServices = true;
+      }
+      // Stamped only when the list differs from the stored one (order and an absent list aside),
+      // so a legacy SOW is not given `lineOverrides: []` by a save that touches no price.
+      if (!sameLineOverrides(kept, (sow.pricing as any)?.lineOverrides)) lineOverrides = kept;
     }
     const adjustments = changes.adjustments ? this.transformPricingAdjustments(changes.adjustments) : sow.pricing?.adjustments ?? [];
 
@@ -547,7 +561,7 @@ export class SOWService {
       pricing: { ...(sow.pricing ?? {}), baseCost, adjustments, totalCost, estimatedEquipmentCost, ...(lineOverrides ? { lineOverrides } : {}) },
       updatedAt: new Date()
     };
-    if (lineOverrides) $set.services = services;
+    if (writeServices) $set.services = services;
 
     const updated = await this.sowModel.findByIdAndUpdate(sowId, { $set }, { new: true }).exec();
 

@@ -48,7 +48,9 @@ export function applyLineOverrides<T extends OverridableLine>(lines: readonly T[
       const { catalogUnitCost, catalogCost, ...rest } = line;
       const m = Number(line.multiplier);
       const multiplier = Number.isFinite(m) && m > 0 ? m : 1;
-      return { ...rest, ...(baseUnit != null ? { catalogUnitCost: baseUnit } : {}), catalogCost: baseTotal, unitCost: price, cost: round2(price * multiplier) } as unknown as T;
+      const priced = { ...rest, ...(baseUnit != null ? { catalogUnitCost: baseUnit } : {}), catalogCost: baseTotal, unitCost: price, cost: round2(price * multiplier) } as unknown as T;
+      // Re-applying the same price changes nothing: hand back the line itself, so callers can tell.
+      return overridden && sameFields(priced, line) ? line : priced;
     }
     if (overridden) {
       // eslint-disable-next-line @typescript-eslint/no-unused-vars
@@ -57,6 +59,22 @@ export function applyLineOverrides<T extends OverridableLine>(lines: readonly T[
     }
     return line;
   });
+}
+
+function sameFields(a: object, b: object): boolean {
+  const ka = Object.keys(a);
+  return ka.length === Object.keys(b).length && ka.every((k) => k in b && (a as Record<string, unknown>)[k] === (b as Record<string, unknown>)[k]);
+}
+
+/** Whether two override lists name the same prices, in any order. An absent list and [] are equal. */
+export function sameLineOverrides(a: readonly LineOverride[] | null | undefined, b: readonly LineOverride[] | null | undefined): boolean {
+  const x = [...(a ?? [])].sort(byNodeId);
+  const y = [...(b ?? [])].sort(byNodeId);
+  return x.length === y.length && x.every((o, i) => o.nodeId === y[i].nodeId && o.unitCost === y[i].unitCost);
+}
+
+export function byNodeId(x: { nodeId: string }, y: { nodeId: string }): number {
+  return x.nodeId < y.nodeId ? -1 : x.nodeId > y.nodeId ? 1 : 0;
 }
 
 export function normalizeLineOverrides(input: ReadonlyArray<{ nodeId: string; unitCost: number }>): LineOverride[] {
@@ -71,7 +89,7 @@ export function normalizeLineOverrides(input: ReadonlyArray<{ nodeId: string; un
     seen.add(id);
     return { nodeId: id, unitCost: round2(unitCost) };
   });
-  return list.sort((x, y) => (x.nodeId < y.nodeId ? -1 : x.nodeId > y.nodeId ? 1 : 0));
+  return list.sort(byNodeId);
 }
 
 export function assertNoEquipmentOverrides(overrides: readonly LineOverride[], lines: readonly OverridableLine[]): void {

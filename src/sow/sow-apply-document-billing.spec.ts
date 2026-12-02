@@ -14,6 +14,8 @@ import { SOWService } from './sow.service';
 interface Harness {
   service: SOWService;
   sowDoc: any;
+  /** The `$set` of the most recent write; null until one happens. */
+  lastSet: () => any;
 }
 
 function harness(
@@ -25,10 +27,12 @@ function harness(
     pricing
   };
 
+  let lastSet: any = null;
   const sowModel: any = {
     findById: () => ({ exec: async () => sowDoc }),
     findByIdAndUpdate: (_id: string, update: any): { exec: () => Promise<any> } => ({
       exec: async (): Promise<any> => {
+        lastSet = update.$set;
         // Mirrors the real update: `services` is in the $set only when the
         // save sends a line-price list (behaviour 5).
         if (update.$set.services !== undefined) sowDoc.services = update.$set.services;
@@ -39,7 +43,7 @@ function harness(
   };
 
   const service = new SOWService(sowModel, {} as any, {} as any, {} as any, {} as any, {} as any);
-  return { service, sowDoc };
+  return { service, sowDoc, lastSet: () => lastSet };
 }
 
 describe('applyDocumentBilling', () => {
@@ -182,10 +186,82 @@ describe('applyDocumentBilling', () => {
       expect(sowDoc.pricing.lineOverrides).toEqual([]);
     });
 
-    it('drops an override whose step is no longer on the document, without an error (9)', async () => {
-      const { service, sowDoc } = harness(lines);
+    it('drops an override whose step is no longer on the document, leaving lines and totals unchanged (9)', async () => {
+      const { service, sowDoc, lastSet } = harness(lines);
+      const before = JSON.parse(JSON.stringify(sowDoc.services));
+      await service.applyDocumentBilling('sow-1', { lineOverrides: [{ nodeId: 'node-gone', unitCost: 1 }] });
+      expect(sowDoc.services).toEqual(before);
+      expect(lastSet().services).toBeUndefined();
+      expect(sowDoc.pricing).toMatchObject({ baseCost: 220, totalCost: 220 });
+      expect(sowDoc.pricing.lineOverrides).toBeUndefined();
+    });
+
+    it('drops a stored override whose step left the document, restoring nothing else (9)', async () => {
+      const { service, sowDoc } = harness(lines, { adjustments: [], lineOverrides: [{ nodeId: 'node-gone', unitCost: 1 }] });
       await service.applyDocumentBilling('sow-1', { lineOverrides: [{ nodeId: 'node-gone', unitCost: 1 }] });
       expect(sowDoc.pricing.lineOverrides).toEqual([]);
+      expect(sowDoc.pricing.baseCost).toBe(220);
+    });
+
+    it('never prices an equipment-use line from an override for its node (F10)', async () => {
+      const equipment = { serviceId: 'eq', nodeId: 'node-eq', description: 'Confocal — 10 hrs/wk x 2 wks (estimate; billed on actual hours)', cost: 600, unitCost: 30, multiplier: 20 };
+      const { service, sowDoc } = harness([lines[0], equipment]);
+      await service.applyDocumentBilling('sow-1', {
+        lineOverrides: [
+          { nodeId: 'node-eq', unitCost: 1 },
+          { nodeId: 'node-1', unitCost: 40 }
+        ]
+      });
+      expect(sowDoc.services[1]).toMatchObject({ cost: 600, unitCost: 30 });
+      expect('catalogUnitCost' in sowDoc.services[1]).toBe(false);
+      expect(sowDoc.services[0]).toMatchObject({ cost: 160 });
+    });
+
+    describe('writes only what changed (F12)', () => {
+      const edited = { ...lines[0], cost: 160, unitCost: 40, catalogUnitCost: 50, catalogCost: 200 };
+
+      it('writes no services and no lineOverrides to a SOW whose pricing has none, when an empty list is sent', async () => {
+        const { service, sowDoc, lastSet } = harness(lines);
+        await service.applyDocumentBilling('sow-1', { adjustments: [] as any, lineOverrides: [] });
+        expect(lastSet().services).toBeUndefined();
+        expect('lineOverrides' in lastSet().pricing).toBe(false);
+        expect('lineOverrides' in sowDoc.pricing).toBe(false);
+      });
+
+      it('writes no services when the sent list matches the lines already priced, and does not restamp the list', async () => {
+        const { service, lastSet } = harness([edited, lines[1]], { adjustments: [], lineOverrides: [{ nodeId: 'node-1', unitCost: 40 }] });
+        await service.applyDocumentBilling('sow-1', { lineOverrides: [{ nodeId: 'node-1', unitCost: 40 }] });
+        expect(lastSet().services).toBeUndefined();
+        expect(lastSet().pricing.lineOverrides).toEqual([{ nodeId: 'node-1', unitCost: 40 }]);
+      });
+
+      it('writes neither for a reordered but equal list', async () => {
+        const two = [{ ...edited }, { ...lines[1], cost: 10, unitCost: 10, catalogUnitCost: 20, catalogCost: 20 }];
+        const stored = [
+          { nodeId: 'node-1', unitCost: 40 },
+          { nodeId: 'node-2', unitCost: 10 }
+        ];
+        const { service, lastSet, sowDoc } = harness(two, { adjustments: [], lineOverrides: stored });
+        await service.applyDocumentBilling('sow-1', { lineOverrides: [stored[1], stored[0]] });
+        expect(lastSet().services).toBeUndefined();
+        expect(sowDoc.pricing.lineOverrides).toEqual(stored);
+      });
+
+      it('writes both, sorted by node id, for a changed price', async () => {
+        const { service, sowDoc, lastSet } = harness([edited, lines[1]], { adjustments: [], lineOverrides: [{ nodeId: 'node-1', unitCost: 40 }] });
+        await service.applyDocumentBilling('sow-1', {
+          lineOverrides: [
+            { nodeId: 'node-2', unitCost: 5 },
+            { nodeId: 'node-1', unitCost: 30 }
+          ]
+        });
+        expect(lastSet().services).toBeDefined();
+        expect(sowDoc.services[0]).toMatchObject({ unitCost: 30, cost: 120, catalogUnitCost: 50 });
+        expect(sowDoc.pricing.lineOverrides).toEqual([
+          { nodeId: 'node-1', unitCost: 30 },
+          { nodeId: 'node-2', unitCost: 5 }
+        ]);
+      });
     });
 
     it('keeps the stored list and lines when no list is sent', async () => {
