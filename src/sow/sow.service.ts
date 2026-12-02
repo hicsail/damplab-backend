@@ -9,6 +9,7 @@ import { Job } from '../job/job.model';
 import { DampLabServices } from '../services/damplab-services.services';
 import { calculateServiceCostBreakdown, equipmentLineDescription, extractRunCount, splitContractedLines, sumLineCosts, CustomerCategory } from '../pricing/service-pricing.util';
 import { SowVersionService } from './sow-version.service';
+import { applyLineOverrides, overridesOnLines, LineOverride } from './line-overrides';
 import { SowVersionInputs, SowPeriod } from './sow-version.model';
 import { labCalendarDay, adjustmentAmount, adjustmentMultiplier, periodOfPerformanceSpan } from './sow-field-calculator';
 import { equipmentSeedPeriods } from './sow-equipment-seed';
@@ -441,7 +442,7 @@ export class SOWService {
       const inputs = await this.collectSowServiceInputs(job, stored);
       if (inputs.length === 0) return stored;
 
-      return await this.transformServices(inputs, (job as any).customerCategory);
+      return applyLineOverrides(await this.transformServices(inputs, (job as any).customerCategory), (sow.pricing as any)?.lineOverrides ?? []);
     } catch (error) {
       this.logger.warn(`Could not price live service lines for SOW ${String((sow as any)._id)}; falling back to the stored billing core`, error instanceof Error ? error.stack : error);
       return stored;
@@ -475,34 +476,45 @@ export class SOWService {
   }
 
   /**
-   * Writes the adjustments a staff member changed in the SOW editor back to the
-   * billing core, then recomputes the totals.
+   * Writes the adjustments and line prices a staff member changed in the SOW
+   * editor back to the billing core, then recomputes the totals.
    *
-   * Service lines are deliberately NOT writable from the document. Their figures
-   * come from the job spec — the thing the customer proposed and the lab
-   * accepted — via transformServices on the workflow sync path, which is the
-   * single writer. Staff alter what a document bills by adding a DISCOUNT or
-   * ADDITIONAL_COST adjustment, which the customer can see as its own line with
-   * its own reason, rather than by silently rewriting a price the customer
-   * already agreed to.
+   * Service lines still come from the job spec — the thing the customer proposed
+   * and the lab accepted — via transformServices on the workflow sync path. But
+   * the SOW may price a line itself through `pricing.lineOverrides`, and this
+   * method is where that list is written and applied. `services` is therefore
+   * written exactly when a list is sent; an adjustments-only save leaves the
+   * lines alone, so a sync cannot be clobbered mid-edit.
    *
-   * baseCost and totalCost are still derived here, and only from values already
-   * on the SOW.
+   * A sent list keeps only the overrides whose node is on the document (an
+   * override for a step that left the job is dropped silently). Callers pass
+   * already-normalised lists.
+   *
+   * baseCost and totalCost are derived here, only from the lines the SOW holds.
    */
-  async applyDocumentBilling(sowId: string, changes: { adjustments?: CreateSOWInput['pricing']['adjustments'] }): Promise<SOW> {
+  async applyDocumentBilling(sowId: string, changes: { adjustments?: CreateSOWInput['pricing']['adjustments']; lineOverrides?: LineOverride[] }): Promise<SOW> {
     const sow = await this.sowModel.findById(sowId).exec();
     if (!sow) throw new NotFoundException(`SOW with ID ${sowId} not found`);
 
-    const services = sow.services ?? [];
+    let services = sow.services ?? [];
+    let lineOverrides: LineOverride[] | undefined;
+    if (changes.lineOverrides) {
+      lineOverrides = overridesOnLines(changes.lineOverrides, services as any);
+      services = applyLineOverrides(services as any[], lineOverrides) as typeof services;
+    }
     const adjustments = changes.adjustments ? this.transformPricingAdjustments(changes.adjustments) : sow.pricing?.adjustments ?? [];
 
     const baseCost = this.calculateBaseCost(services);
     const totalCost = this.calculateTotalCost(baseCost, adjustments);
     const estimatedEquipmentCost = this.calculateEstimatedEquipmentCost(services);
 
-    const updated = await this.sowModel
-      .findByIdAndUpdate(sowId, { $set: { pricing: { ...(sow.pricing ?? {}), baseCost, adjustments, totalCost, estimatedEquipmentCost }, updatedAt: new Date() } }, { new: true })
-      .exec();
+    const $set: Record<string, unknown> = {
+      pricing: { ...(sow.pricing ?? {}), baseCost, adjustments, totalCost, estimatedEquipmentCost, ...(lineOverrides ? { lineOverrides } : {}) },
+      updatedAt: new Date()
+    };
+    if (lineOverrides) $set.services = services;
+
+    const updated = await this.sowModel.findByIdAndUpdate(sowId, { $set }, { new: true }).exec();
 
     if (!updated) throw new NotFoundException(`SOW with ID ${sowId} not found`);
     return updated;
@@ -768,7 +780,7 @@ export class SOWService {
     // Transform services if provided
     let services = sow.services;
     if (updateSOWInput.services) {
-      services = await this.transformServices(updateSOWInput.services, (job as any)?.customerCategory);
+      services = applyLineOverrides(await this.transformServices(updateSOWInput.services, (job as any)?.customerCategory), (sow.pricing as any)?.lineOverrides ?? []);
     }
 
     // Transform pricing adjustments if provided
@@ -799,18 +811,19 @@ export class SOWService {
       const baseCost = this.calculateBaseCost(services);
       const totalCost = this.calculateTotalCost(baseCost, adjustments);
       this.validatePricingConsistency(updateSOWInput.pricing, baseCost, totalCost);
-      // Carries the stored value forward, and ignores any new one from the input.
-      // Note this assignment REPLACES the whole pricing object, so omitting the key
-      // would not merely stop refreshing the field — it would erase a legacy
-      // document's stored discount on the next unrelated pricing edit. Preserving
-      // it keeps the deprecation non-destructive; the field goes away when the
-      // field goes away.
+      // Merges onto the stored pricing instead of re-listing its fields. The
+      // assignment REPLACES the whole pricing object, so a field left out would be
+      // erased on the next unrelated pricing edit: a legacy document's stored
+      // `discount` (carried forward, any new one from the input ignored, so the
+      // deprecation stays non-destructive) and the SOW's `lineOverrides` (design
+      // §3: the list must survive every sync, or the next job change would
+      // silently reprice the lines the lab edited) among them.
       updateData.pricing = {
+        ...(sow.pricing ?? {}),
         baseCost,
         adjustments,
         totalCost,
-        estimatedEquipmentCost: this.calculateEstimatedEquipmentCost(services),
-        discount: sow.pricing.discount
+        estimatedEquipmentCost: this.calculateEstimatedEquipmentCost(services)
       };
     }
     if (updateSOWInput.terms !== undefined) updateData.terms = updateSOWInput.terms;
