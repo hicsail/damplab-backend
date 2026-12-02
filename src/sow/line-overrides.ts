@@ -81,9 +81,10 @@ export function normalizeLineOverrides(input: ReadonlyArray<{ nodeId: string; un
   const seen = new Set<string>();
   // Sorted by node id, so every stored list has one order and a reordered list reads as equal.
   const list = input.map(({ nodeId, unitCost }) => {
-    // Check the value that is stored: round2 multiplies by 100 first, so a huge finite price rounds to Infinity.
-    const cents = typeof unitCost === 'number' ? round2(unitCost) : NaN;
-    if (!Number.isFinite(cents) || cents < 0) {
+    // Check the raw price and the value stored. A raw negative is refused even when it rounds to -0,
+    // and round2 multiplies by 100 first, so a huge finite price rounds to Infinity. `+ 0` stores a -0 as 0.
+    const cents = typeof unitCost === 'number' && unitCost >= 0 ? round2(unitCost) + 0 : NaN;
+    if (!Number.isFinite(cents)) {
       throw new BadRequestException('Each line price must be a number of zero or more.');
     }
     const id = String(nodeId);

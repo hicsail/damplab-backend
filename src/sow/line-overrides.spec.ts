@@ -127,8 +127,15 @@ describe('normalizeLineOverrides (15)', () => {
     expect(normalizeLineOverrides([{ nodeId: 'node-1', unitCost: 0 }])).toEqual([{ nodeId: 'node-1', unitCost: 0 }]);
   });
 
-  it.each([[-0.01], [NaN], [Infinity], [1e307]])('refuses a unit price of %p', (unitCost) => {
-    expect(() => normalizeLineOverrides([{ nodeId: 'node-1', unitCost }])).toThrow(BadRequestException);
+  it('accepts a literal -0 and stores it as +0', () => {
+    const [{ unitCost }] = normalizeLineOverrides([{ nodeId: 'node-1', unitCost: -0 }]);
+    expect(Object.is(unitCost, 0)).toBe(true);
+  });
+
+  it.each([[-0.01], [-0.004], [-0.005], [NaN], [Infinity], [1e307]])('refuses a unit price of %p', (unitCost) => {
+    const save = (): unknown => normalizeLineOverrides([{ nodeId: 'node-1', unitCost }]);
+    expect(save).toThrow(BadRequestException);
+    expect(save).toThrow('Each line price must be a number of zero or more.');
   });
 
   it('refuses two prices for one step', () => {
