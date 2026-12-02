@@ -80,3 +80,46 @@ export function overridesOnLines(overrides: readonly LineOverride[], lines: read
   const nodes = new Set(lines.map((l) => l.nodeId).filter((n): n is string => n != null));
   return overrides.filter((o) => nodes.has(o.nodeId));
 }
+
+export interface JobStep {
+  serviceId: string;
+  nodeId: string;
+}
+
+/**
+ * A1. A document line with no node id takes the id of the job's step for the
+ * same service, but only when that service is on exactly one document line and
+ * exactly one job step. The count covers every line on each side, including
+ * lines that already carry an id and equipment-use lines, and a line is not
+ * linked when its candidate id already sits on another document line. An
+ * equipment-use line is never linked. Nothing else on a linked line changes:
+ * an old SOW's figures are pinned by
+ * test/integration/legacy-sow-pricing-pin.spec.ts. The UI twin is
+ * damplab-ui/src/components/sow/sowTypes.ts. A line it does not link is
+ * returned by reference.
+ */
+export function linkLineNodeIds<T extends { serviceId?: unknown; _id?: unknown; nodeId?: string | null; description?: string | null }>(
+  lines: readonly T[] | null | undefined,
+  steps: ReadonlyArray<{ serviceId?: unknown; nodeId?: string | null }> | null | undefined
+): T[] {
+  const doc = lines ?? [];
+  const live = steps ?? [];
+  const key = (l: { serviceId?: unknown; _id?: unknown }): string => String(l.serviceId ?? l._id ?? '');
+  const count = (items: ReadonlyArray<{ serviceId?: unknown; _id?: unknown }>): Map<string, number> => {
+    const counts = new Map<string, number>();
+    for (const item of items) counts.set(key(item), (counts.get(key(item)) ?? 0) + 1);
+    return counts;
+  };
+  const docCounts = count(doc);
+  const stepCounts = count(live);
+  const taken = new Set(doc.map((l) => l.nodeId).filter((n): n is string => n != null));
+
+  return doc.map((line) => {
+    const k = key(line);
+    if (line.nodeId || isEquipmentLineDescription(line.description) || !k) return line;
+    if (docCounts.get(k) !== 1 || stepCounts.get(k) !== 1) return line;
+    const step = live.find((s) => key(s) === k);
+    if (!step?.nodeId || taken.has(String(step.nodeId))) return line;
+    return { ...line, nodeId: String(step.nodeId) };
+  });
+}

@@ -7,7 +7,7 @@ import { JobState } from '../job/job.model';
 import { ActivityEventType } from '../activity/activity-event.model';
 import { User } from '../auth/user.interface';
 import { JobVersionAuthorRole } from '../job-version/job-version.model';
-import { applyLineOverrides, overridesOnLines } from './line-overrides';
+import { applyLineOverrides, linkLineNodeIds, overridesOnLines } from './line-overrides';
 import { splitContractedLines, sumLineCosts } from '../pricing/service-pricing.util';
 
 /**
@@ -237,6 +237,17 @@ function makeHarness(initial: { status?: SOWStatus; fields?: any[]; job?: any; l
   const sowService: any = {
     applyDocumentBilling: async () => sow,
     getJobForSow: async () => job,
+    // A1: what a plain save links the document's id-less lines against. Empty, so
+    // nothing links unless a test says which steps the job has.
+    jobStepIds: async () => [],
+    // Mirrors SOWService.linkServiceNodeIds: writes only when a line gains an id.
+    linkServiceNodeIds: async (_id: string, steps: any[]) => {
+      const before = sow.services ?? [];
+      const linked = linkLineNodeIds(before, steps);
+      const changed = linked.some((line: any, i: number) => line !== before[i]);
+      if (changed) sow.services = linked;
+      return changed;
+    },
     jobBillingFingerprint: async () => initial.liveFingerprint ?? 'fp-accepted',
     autoAssignProjectLead: async () => undefined,
     // A Fee Schedule refresh re-syncs the billing core from the catalog, moving
@@ -1941,5 +1952,74 @@ describe('sections that cannot take initials', () => {
     const signed = await service.sign(SOW_ID, { versionNumber: sow.activeVersionNumber, name: 'Jane Rivera', consentedGroups: fullConsent }, owner);
     expect(signed.status).toBe(SOWStatus.SIGNED);
     expect(signed.clientSignature?.sectionInitials).toEqual([]);
+  });
+});
+
+describe('saveVersion links step ids without repricing (A1)', () => {
+  const unlink = (line: any): any => {
+    const copy = { ...line };
+    delete copy.nodeId;
+    return copy;
+  };
+
+  /** overrideHarness with every line written before node ids, and the job's steps known. */
+  function legacyHarness(
+    steps: any[] = [
+      { serviceId: 'svc-a', nodeId: 'node-1' },
+      { serviceId: 'svc-eq', nodeId: 'node-eq' }
+    ]
+  ): ReturnType<typeof makeHarness> {
+    const h = overrideHarness();
+    h.sow.services = h.sow.services.map(unlink);
+    h.versions[0].inputs.services = h.versions[0].inputs.services.map(unlink);
+    (h.service as any).sowService.jobStepIds = jest.fn(async () => steps);
+    return h;
+  }
+
+  it('links the step it can be certain of, on the SOW and the new version, and changes no figure (17, 19)', async () => {
+    const h = legacyHarness();
+    realisticBilling(h);
+    const v: any = await h.service.saveVersion(SOW_ID, withPrices(1, undefined), staff);
+    expect(h.sow.services.map((l: any) => l.nodeId)).toEqual(['node-1', undefined]);
+    expect(v.inputs.services.map((l: any) => l.nodeId)).toEqual(['node-1', undefined]);
+    expect(v.inputs.services[0]).toMatchObject({ unitCost: 50, cost: 200, multiplier: 4, pricingDetails: PCR_LINE.pricingDetails });
+    expect(v.inputs.services[0]).not.toHaveProperty('catalogUnitCost');
+    expect(v.inputs).toMatchObject({ baseCost: 200, totalCost: 200, estimatedEquipmentCost: 600 });
+    expect(h.sow.documentStale).toBe(false);
+    const gate = await h.service.actionGate(SOW_ID);
+    expect(gate.sendBlockers).not.toContain(DocumentBlocker.DOCUMENT_STALE);
+  });
+
+  it('prices a line it links in the same save, from the figures the SOW already had (5, A1 Reset rule)', async () => {
+    const h = legacyHarness();
+    realisticBilling(h);
+    const v: any = await h.service.saveVersion(SOW_ID, withPrices(1, [{ nodeId: 'node-1', unitCost: 40 }]), staff);
+    expect(v.inputs.services[0]).toMatchObject({ nodeId: 'node-1', unitCost: 40, cost: 160, catalogUnitCost: 50, catalogCost: 200 });
+    expect(v.inputs.lineOverrides).toEqual([{ nodeId: 'node-1', unitCost: 40 }]);
+    expect(h.sow.services[0]).toMatchObject({ nodeId: 'node-1', unitCost: 40, cost: 160 });
+  });
+
+  it('leaves a service on two lines unlinked, so a price sent for it is dropped and nothing moves', async () => {
+    const h = legacyHarness([
+      { serviceId: 'svc-a', nodeId: 'node-1' },
+      { serviceId: 'svc-a', nodeId: 'node-2' }
+    ]);
+    h.sow.services = [h.sow.services[0], { ...h.sow.services[0] }];
+    h.versions[0].inputs.services = [h.versions[0].inputs.services[0], { ...h.versions[0].inputs.services[0] }];
+    realisticBilling(h);
+    const v: any = await h.service.saveVersion(SOW_ID, withPrices(1, [{ nodeId: 'node-1', unitCost: 40 }]), staff);
+    expect(v.inputs.services.map((l: any) => l.nodeId)).toEqual([undefined, undefined]);
+    expect(v.inputs.services.map((l: any) => l.cost)).toEqual([200, 200]);
+    expect(v.inputs.lineOverrides).toEqual([]);
+  });
+
+  it('does not link on a Recalculate, where the sync writes every id', async () => {
+    const h = legacyHarness();
+    realisticBilling(h);
+    const sowService = (h.service as any).sowService;
+    sowService.linkServiceNodeIds = jest.fn(sowService.linkServiceNodeIds);
+    await h.service.saveVersion(SOW_ID, { ...withPrices(1, undefined), refreshFeeSchedule: true }, staff);
+    expect(sowService.linkServiceNodeIds).not.toHaveBeenCalled();
+    expect(sowService.jobStepIds).not.toHaveBeenCalled();
   });
 });

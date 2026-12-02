@@ -399,4 +399,43 @@ describe('a SOW written before line prices could be edited (A2 regression pin)',
       await expectInvoiceUnchanged(legacy);
     });
   });
+
+  /**
+   * The same draft after one save from the new editor, which sends an empty
+   * line-price list. The save links PCR, the only service on one line of each
+   * side, and leaves both Sequencing lines without an id (A1).
+   */
+  async function linkedLegacyDraft(): Promise<Legacy> {
+    const legacy = await legacyDraft();
+    const fresh = await F.readSow(ctx, 'staff', legacy.sowId);
+    await F.saveSowVersion(ctx, 'staff', legacy.sowId, fresh.currentVersion, { note: 'Opened in the new editor', inputs: { lineOverrides: [] } });
+    return legacy;
+  }
+
+  /** The PCR step's id as the server links it: the job's own (serviceId, nodeId) pairs. */
+  async function pcrNodeId(legacy: Legacy): Promise<string> {
+    const steps = await ctx.app.get(SOWService, { strict: false }).jobStepIds({ jobId: legacy.jobId } as any);
+    const step = steps.find((s) => s.serviceId === legacy.ids.pcr);
+    if (!step) throw new Error('The job has no PCR step');
+    return step.nodeId;
+  }
+
+  describe('an open draft after a save links its steps (A1)', () => {
+    it('links PCR, the only step it can be certain of, and changes no figure', async () => {
+      const legacy = await linkedLegacyDraft();
+      const expected = [await pcrNodeId(legacy), undefined, undefined];
+
+      const sow = await rawSow(legacy.sowId);
+      expect(sow.services.map((l: any) => l.nodeId)).toEqual(expected);
+      const newest = (await rawVersions(legacy.sowId)).sort((a, b) => b.versionNumber - a.versionNumber)[0];
+      expect(newest.inputs.services.map((l: any) => l.nodeId)).toEqual(expected);
+
+      await expectCoreUnchanged(legacy);
+      const state = await sowState(legacy.sowId);
+      expectVersionUnchanged(state.currentVersion, legacy);
+      expectNotOutOfDate(state);
+    });
+
+    openDraftPaths(linkedLegacyDraft);
+  });
 });

@@ -1,5 +1,5 @@
 import { BadRequestException } from '@nestjs/common';
-import { applyLineOverrides, assertNoEquipmentOverrides, isOverriddenLine, normalizeLineOverrides, overridesOnLines } from './line-overrides';
+import { applyLineOverrides, assertNoEquipmentOverrides, isOverriddenLine, linkLineNodeIds, normalizeLineOverrides, overridesOnLines } from './line-overrides';
 
 const pcr = {
   serviceId: 'svc-a',
@@ -127,5 +127,52 @@ describe('overridesOnLines', () => {
         [pcr, gel]
       )
     ).toEqual([{ nodeId: 'node-1', unitCost: 40 }]);
+  });
+});
+
+describe('linkLineNodeIds (A1)', () => {
+  const steps = [
+    { serviceId: 'svc-a', nodeId: 'node-1' },
+    { serviceId: 'svc-b', nodeId: 'node-2' },
+    { serviceId: 'svc-b', nodeId: 'node-3' },
+    { serviceId: 'svc-eq', nodeId: 'node-eq' }
+  ];
+  const oldPcr = { serviceId: 'svc-a', name: 'PCR', description: '', cost: 200, unitCost: 50, multiplier: 4, pricingDetails: pcr.pricingDetails };
+  const oldSeq1 = { serviceId: 'svc-b', name: 'Seq 1', description: '', cost: 100, unitCost: 50, multiplier: 2 };
+  const oldSeq2 = { serviceId: 'svc-b', name: 'Seq 2', description: '', cost: 250, unitCost: 50, multiplier: 5 };
+  const oldConfocal = { serviceId: 'svc-eq', name: 'Confocal', description: confocal.description, cost: 600, unitCost: 30, multiplier: 20 };
+
+  it('gives a line the step id when its service is on one line of each side, and changes nothing else', () => {
+    expect(linkLineNodeIds([oldPcr], steps)).toEqual([{ ...oldPcr, nodeId: 'node-1' }]);
+  });
+
+  it('links nothing for a service on two document lines or on two job steps', () => {
+    const out = linkLineNodeIds([oldPcr, oldSeq1, oldSeq2], steps);
+    expect((out[0] as { nodeId?: string }).nodeId).toBe('node-1');
+    expect(out[1]).toBe(oldSeq1);
+    expect(out[2]).toBe(oldSeq2);
+    expect(linkLineNodeIds([oldSeq1], steps)[0]).toBe(oldSeq1);
+  });
+
+  it('counts lines that already carry an id, and never gives two lines one id', () => {
+    expect(linkLineNodeIds([{ ...oldPcr, nodeId: 'node-9' }, oldPcr], steps)[1]).toBe(oldPcr);
+    const stale = { serviceId: 'svc-z', name: 'Z', description: '', cost: 1, nodeId: 'node-1' };
+    expect(linkLineNodeIds([stale, oldPcr], steps)[1]).toBe(oldPcr);
+  });
+
+  it('never links an equipment-use line, or a line whose service left the job', () => {
+    expect(linkLineNodeIds([oldConfocal], steps)[0]).toBe(oldConfocal);
+    expect(linkLineNodeIds([oldPcr], [{ serviceId: 'svc-b', nodeId: 'node-2' }])[0]).toBe(oldPcr);
+  });
+
+  it('leaves a linked line as it is, and reads missing input as nothing to link', () => {
+    expect(linkLineNodeIds([pcr], steps)[0]).toBe(pcr);
+    expect(linkLineNodeIds(undefined, steps)).toEqual([]);
+    expect(linkLineNodeIds([oldPcr], undefined)[0]).toBe(oldPcr);
+  });
+
+  it('hands applyLineOverrides a line it can price, from the figures the line already had (5)', () => {
+    const [priced] = applyLineOverrides(linkLineNodeIds([oldPcr], steps), [{ nodeId: 'node-1', unitCost: 40 }]);
+    expect(priced).toMatchObject({ nodeId: 'node-1', unitCost: 40, cost: 160, catalogUnitCost: 50, catalogCost: 200 });
   });
 });

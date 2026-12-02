@@ -9,7 +9,7 @@ import { SOW_FIELD_CATALOG, fieldAllowsInitials, findFieldDefinition } from './s
 import { SOWService } from './sow.service';
 import { splitContractedLines, sumLineCosts } from '../pricing/service-pricing.util';
 import { assertSowContractWritable } from './sow-access';
-import { LineOverride, applyLineOverrides, assertNoEquipmentOverrides, normalizeLineOverrides } from './line-overrides';
+import { LineOverride, applyLineOverrides, assertNoEquipmentOverrides, linkLineNodeIds, normalizeLineOverrides } from './line-overrides';
 import { SaveSowVersionInput } from './dto/save-sow-version.input';
 import { SignSowInput } from './dto/sign-sow.input';
 import { User } from '../auth/user.interface';
@@ -669,9 +669,14 @@ export class SowVersionService {
     const refreshing = inputs.refreshFeeSchedule === true;
     // A draft list previews before it is saved; an omitted one is the stored list.
     const draftOverrides = inputs.lineOverrides == null ? stored.lineOverrides : normalizeLineOverrides(inputs.lineOverrides);
+    // The save links before it prices, so the preview does the same. It does so
+    // only when there is a price to place, because ids print nowhere (A1).
+    const steps = !refreshing && (draftOverrides?.length ?? 0) > 0 ? await this.sowService.jobStepIds(sow) : [];
+    const storedLinked: SowVersionInputs = steps.length > 0 ? { ...stored, services: linkLineNodeIds(stored.services ?? [], steps) } : stored;
     const live: SowVersionInputs = refreshing
       ? { ...stored, services: SowVersionService.toServiceLines(await this.sowService.liveServiceLines(sow)), lineOverrides: draftOverrides }
-      : { ...stored, lineOverrides: draftOverrides };
+      : { ...storedLinked, lineOverrides: draftOverrides };
+    const previousInputs = steps.length > 0 && currentVersion?.inputs ? { ...currentVersion.inputs, services: linkLineNodeIds(currentVersion.inputs.services ?? [], steps) } : currentVersion?.inputs;
 
     const merged: SowVersionInputs = {
       ...stored,
@@ -684,7 +689,7 @@ export class SowVersionService {
       // The same choice the save path makes, so the preview quotes the figures a
       // save would actually store: carried forward from the current version
       // unless staff have hit Recalculate.
-      ...SowVersionService.feeScheduleInputs(live, currentVersion?.inputs, refreshing),
+      ...SowVersionService.feeScheduleInputs(live, previousInputs, refreshing),
       // Unsaved adjustment edits are previewed from the same derivation the save
       // path applies, so the preview quotes the figure the save would store
       // rather than whatever total the client happened to send with it.
@@ -768,6 +773,13 @@ export class SowVersionService {
       assertNoEquipmentOverrides(lineOverrides, linesForCheck);
     }
 
+    // A1. A plain save gives the document's id-less lines the step ids it can be
+    // certain of. It writes them onto the core before the line prices, so a price
+    // sent for a just-linked step is kept, and onto the carried-forward lines,
+    // which the version is built from. A Recalculate links nothing here: its sync
+    // writes every id.
+    const steps = refreshesFeeSchedule ? [] : await this.sowService.jobStepIds(baseSow);
+
     // Adjustments and line prices are document-owned: written to the billing
     // core before the document is composed, because the fee schedule text is
     // generated from it and would otherwise describe the previous totals.
@@ -784,6 +796,7 @@ export class SowVersionService {
     //
     // The rollback must cover `services` whenever the sync or a price list
     // moves them, not only `pricing`.
+    // A save that only linked and then loses the race keeps its ids, which change no figure.
     const baseSowSnapshot = hasBillingEdits || refreshesFeeSchedule ? baseSow.toObject?.() ?? baseSow : undefined;
     const pricingBeforeBillingEdits = baseSowSnapshot?.pricing;
     const servicesBeforeBillingEdits = refreshesFeeSchedule || lineOverrides !== undefined ? baseSowSnapshot?.services : undefined;
@@ -796,6 +809,8 @@ export class SowVersionService {
     // the `liveServices` resolver and then not saved.
     if (refreshesFeeSchedule) {
       await this.sowService.syncServicesFromJobWorkflows(String(baseSow.jobId));
+    } else {
+      await this.sowService.linkServiceNodeIds(sowId, steps);
     }
 
     if (hasBillingEdits) {
@@ -826,7 +841,8 @@ export class SowVersionService {
     // Fee Schedule figures are a static record: they carry forward from the
     // previous version unless staff explicitly refreshed them. See
     // feeScheduleInputs for why this is a flag rather than figures on the wire.
-    const feeSchedule = SowVersionService.feeScheduleInputs(derived, current?.inputs, refreshesFeeSchedule);
+    const previous = refreshesFeeSchedule || !current?.inputs ? current?.inputs : { ...current.inputs, services: linkLineNodeIds(current.inputs.services ?? [], steps) };
+    const feeSchedule = SowVersionService.feeScheduleInputs(derived, previous, refreshesFeeSchedule);
     const inputs: SowVersionInputs = {
       ...derived,
       ...feeSchedule,

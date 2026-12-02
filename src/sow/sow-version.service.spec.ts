@@ -224,7 +224,12 @@ describe('version number encoding', () => {
  * those sections "Edited" for a change nobody made.
  */
 describe('previewCalculatedValues — prose blocks', () => {
-  function harness(storedFields: Array<{ key: string; calculatedValue: string }>, blocks: Record<string, string>, storedOverrides: Partial<SOW> = {}): SowVersionService {
+  function harness(
+    storedFields: Array<{ key: string; calculatedValue: string }>,
+    blocks: Record<string, string>,
+    storedOverrides: Partial<SOW> = {},
+    jobSteps: Array<{ serviceId: string; nodeId: string }> = []
+  ): SowVersionService {
     const stored = sow(storedOverrides);
     (stored as any)._id = 'sow-1';
     (stored as any).currentVersionNumber = 1;
@@ -242,6 +247,7 @@ describe('previewCalculatedValues — prose blocks', () => {
     const sowModel: any = { findById: () => ({ exec: async () => stored }) };
     const sowService: any = {
       getJobForSow: async () => ({ customerCategory: 'EXTERNAL_CUSTOMER_ACADEMIC', jobId: '1234' }),
+      jobStepIds: async () => jobSteps,
       // The catalog as it stands now, as `liveServices` renders it — deliberately
       // different from the $350 stored core so the two are distinguishable.
       liveServiceLines: async () => [{ _id: 's1', serviceId: 's1', name: 'NGS', description: 'seq', cost: 1000, unitCost: 1000, category: 'molecular-biology' }]
@@ -260,6 +266,14 @@ describe('previewCalculatedValues — prose blocks', () => {
   }
 
   const valueFor = (rows: Array<{ key: string; calculatedValue: string }>, key: string): string | undefined => rows.find((r) => r.key === key)?.calculatedValue;
+
+  it('previews a draft price on a line it links for the first time (A1)', async () => {
+    const legacyCore = { services: [{ _id: 's1', serviceId: 's1', name: 'NGS', description: 'seq', cost: 350, unitCost: 350, multiplier: 1, category: 'molecular-biology' }] } as any;
+    const service = harness([], {}, legacyCore, [{ serviceId: 's1', nodeId: 'node-1' }]);
+    const rows = await service.previewCalculatedValues('sow-1', { lineOverrides: [{ nodeId: 'node-1', unitCost: 300 }] });
+    expect(valueFor(rows, 'feeSchedule')).toContain('- NGS — $300.00');
+    expect(valueFor(rows, 'feeSchedule')).toContain('Total: $300.00');
+  });
 
   it('answers with the snapshot the SOW was generated from, not the edited block', async () => {
     const service = harness([{ key: 'invoiceProcedures', calculatedValue: 'Original wording.' }], { invoiceProcedures: 'Rewritten wording.' });

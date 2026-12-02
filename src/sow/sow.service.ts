@@ -9,7 +9,7 @@ import { Job } from '../job/job.model';
 import { DampLabServices } from '../services/damplab-services.services';
 import { calculateServiceCostBreakdown, equipmentLineDescription, extractRunCount, splitContractedLines, sumLineCosts, CustomerCategory } from '../pricing/service-pricing.util';
 import { SowVersionService } from './sow-version.service';
-import { applyLineOverrides, overridesOnLines, LineOverride } from './line-overrides';
+import { applyLineOverrides, linkLineNodeIds, overridesOnLines, JobStep, LineOverride } from './line-overrides';
 import { SowVersionInputs, SowPeriod } from './sow-version.model';
 import { labCalendarDay, adjustmentAmount, adjustmentMultiplier, periodOfPerformanceSpan } from './sow-field-calculator';
 import { equipmentSeedPeriods } from './sow-equipment-seed';
@@ -447,6 +447,41 @@ export class SOWService {
       this.logger.warn(`Could not price live service lines for SOW ${String((sow as any)._id)}; falling back to the stored billing core`, error instanceof Error ? error.stack : error);
       return stored;
     }
+  }
+
+  /**
+   * A1. The job's steps as (serviceId, nodeId), in node order, priced from
+   * nothing. Unlike `liveServiceLines` this neither reprices nor falls back to
+   * the id-less stored core: it is the set a save links old lines against.
+   * [] when the job cannot be read, because a save must not fail for want of a link.
+   */
+  async jobStepIds(sow: Pick<SOW, 'jobId'>): Promise<JobStep[]> {
+    try {
+      const job = await this.getJobForSow(sow);
+      if (!job) return [];
+      const inputs = await this.collectSowServiceInputs(job);
+      return inputs.map((s) => ({ serviceId: String(s.id), nodeId: String(s.nodeId) }));
+    } catch (error) {
+      this.logger.warn(`Could not read the job steps for SOW with job ${String((sow as any)?.jobId)}; no lines will be linked`, error instanceof Error ? error.stack : error);
+      return [];
+    }
+  }
+
+  /**
+   * A1. Writes the step ids `linkLineNodeIds` can give the stored lines, and
+   * only that. Returns whether it wrote. The write is safe because it adds a
+   * key that neither fingerprint reads and changes no figure; `updatedAt` is
+   * left alone, since a link is not an edit.
+   */
+  async linkServiceNodeIds(sowId: string, steps: readonly JobStep[]): Promise<boolean> {
+    if (steps.length === 0) return false;
+    const sow = await this.sowModel.findById(sowId).exec();
+    if (!sow) throw new NotFoundException(`SOW with ID ${sowId} not found`);
+    const before = (sow.services ?? []) as any[];
+    const linked = linkLineNodeIds(before, steps);
+    if (linked.every((line, i) => line === before[i])) return false;
+    await this.sowModel.findByIdAndUpdate(sowId, { $set: { services: linked } }).exec();
+    return true;
   }
 
   /**

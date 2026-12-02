@@ -76,3 +76,42 @@ describe('SOWService.liveServiceLines', () => {
     expect(line).toMatchObject({ unitCost: 40, cost: 200, catalogUnitCost: 50, catalogCost: 250 });
   });
 });
+
+describe('SOWService.jobStepIds and linkServiceNodeIds (A1)', () => {
+  const unlinked = (): any => {
+    const line = pcr(4);
+    delete line.nodeId;
+    return line;
+  };
+
+  it('reads the job’s steps as (serviceId, nodeId), without pricing anything', async () => {
+    const { service } = harness({ services: [], pricing: {} });
+    expect(await service.jobStepIds({ jobId: 'job-1' } as any)).toEqual([{ serviceId: 'svc-a', nodeId: 'node-1' }]);
+  });
+
+  it('reads no steps, so links nothing, when the job cannot be read', async () => {
+    const { service } = harness({ services: [], pricing: {} });
+    (service as any).getJobForSow = async (): Promise<any> => null;
+    expect(await service.jobStepIds({ jobId: 'job-1' } as any)).toEqual([]);
+    (service as any).getJobForSow = async (): Promise<any> => {
+      throw new Error('job unreadable');
+    };
+    expect(await service.jobStepIds({ jobId: 'job-1' } as any)).toEqual([]);
+  });
+
+  it('writes the step id onto a line it can link, and nothing else (19)', async () => {
+    const pricing = { baseCost: 200, adjustments: [], totalCost: 200 };
+    const { service, doc } = harness({ services: [unlinked()], pricing: { ...pricing } });
+    expect(await service.linkServiceNodeIds('sow-1', [{ serviceId: 'svc-a', nodeId: 'node-1' }])).toBe(true);
+    expect(doc.services).toEqual([{ ...unlinked(), nodeId: 'node-1' }]);
+    expect(doc.pricing).toEqual(pricing);
+  });
+
+  it('writes nothing when no line can be linked', async () => {
+    const { service } = harness({ services: [unlinked(), unlinked()], pricing: {} });
+    const write = jest.fn();
+    (service as any).sowModel.findByIdAndUpdate = write;
+    expect(await service.linkServiceNodeIds('sow-1', [{ serviceId: 'svc-a', nodeId: 'node-1' }])).toBe(false);
+    expect(write).not.toHaveBeenCalled();
+  });
+});
