@@ -1152,6 +1152,70 @@ describe('restoreSignedVersion', () => {
     expect(gate.canCountersign).toBe(true);
   });
 
+  describe('a discard that restores the core', () => {
+    /** A signed SOW with a draft above it that adds a rush fee and a price on node-1. */
+    async function signedWithPricedDraft(): Promise<{ h: ReturnType<typeof makeHarness>; billing: jest.Mock; signedNumber: number; draftNumber: number }> {
+      const h = overrideHarness();
+      const billing = realisticBilling(h);
+      await h.service.sendToCustomer(SOW_ID, staff);
+      await h.service.sign(SOW_ID, { versionNumber: h.sow.activeVersionNumber, name: 'Jane', consentedGroups: fullConsent }, owner);
+      const signedNumber = h.sow.activeVersionNumber;
+      const draft = withPrices(h.sow.currentVersionNumber, [{ nodeId: 'node-1', unitCost: 40 }], 'try a lower price');
+      draft.inputs.adjustments = [{ type: SOWAdjustmentType.ADDITIONAL_COST, description: 'Rush', amount: 25 }];
+      const saved = await h.service.saveVersion(SOW_ID, draft, staff);
+      return { h, billing, signedNumber, draftNumber: saved.versionNumber };
+    }
+
+    it('restores the surviving version’s line prices and lines, and it can be countersigned (F10)', async () => {
+      const { h, signedNumber } = await signedWithPricedDraft();
+      expect(h.sow.services[0]).toMatchObject({ unitCost: 40, cost: 160, catalogCost: 200 });
+      expect(h.sow.pricing.totalCost).toBe(185);
+
+      await h.service.restoreSignedVersion(SOW_ID, signedNumber);
+
+      expect(h.sow.services[0]).toStrictEqual(PCR_LINE);
+      expect(h.sow.pricing).toMatchObject({ baseCost: 200, totalCost: 200, adjustments: [] });
+      expect(h.sow.pricing.lineOverrides ?? []).toEqual([]);
+      const gate = await h.service.actionGate(SOW_ID);
+      expect(gate.countersignBlockers).not.toContain(DocumentBlocker.DOCUMENT_STALE);
+      expect(gate.canCountersign).toBe(true);
+    });
+
+    it('puts the core back on a retry when the first restore threw after the pointer moved (F6)', async () => {
+      const { h, billing, signedNumber, draftNumber } = await signedWithPricedDraft();
+      billing.mockImplementationOnce(async () => {
+        throw new Error('write failed');
+      });
+
+      await expect(h.service.discardDraft(SOW_ID, draftNumber)).rejects.toThrow('write failed');
+      // The pointer has moved, the row is not yet marked, and the core still holds the draft's figures.
+      expect(h.sow.currentVersionNumber).toBe(signedNumber);
+      expect(h.versions.find((v) => v.versionNumber === draftNumber)?.isDiscarded).toBe(false);
+      expect(h.sow.pricing.adjustments).toHaveLength(1);
+
+      await h.service.discardDraft(SOW_ID, draftNumber);
+
+      expect(h.versions.find((v) => v.versionNumber === draftNumber)?.isDiscarded).toBe(true);
+      expect(h.sow.pricing.adjustments).toEqual([]);
+      expect(h.sow.services[0]).toStrictEqual(PCR_LINE);
+      expect(h.sow.pricing).toMatchObject({ baseCost: 200, totalCost: 200 });
+      const gate = await h.service.actionGate(SOW_ID);
+      expect(gate.canCountersign).toBe(true);
+    });
+
+    it('leaves the core alone when it discards an older draft below the pointer', async () => {
+      const { h, billing, draftNumber } = await signedWithPricedDraft();
+      const newer = await h.service.saveVersion(SOW_ID, withPrices(draftNumber, [{ nodeId: 'node-1', unitCost: 30 }], 'lower still'), staff);
+      billing.mockClear();
+
+      await h.service.discardDraft(SOW_ID, draftNumber);
+
+      expect(billing).not.toHaveBeenCalled();
+      expect(h.sow.currentVersionNumber).toBe(newer.versionNumber);
+      expect(h.sow.services[0]).toMatchObject({ unitCost: 30, cost: 120 });
+    });
+  });
+
   it('discards drafts above the signed version so staff can countersign it', async () => {
     const { service, sow, versions } = makeHarness();
     await service.sendToCustomer(SOW_ID, staff);

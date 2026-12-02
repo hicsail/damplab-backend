@@ -987,6 +987,16 @@ export class SowVersionService {
       }
     } else {
       updated = sow;
+      // A draft above the pointer is what a half-finished discard leaves: the pointer
+      // moved but the restore above threw, so the row was never marked. Finish the
+      // restore from the version the pointer now names, then mark the row. An older
+      // draft below the pointer never touched the core's current state, so it stays alone.
+      if (versionNumber > (sow.currentVersionNumber ?? 0)) {
+        const surviving = await this.getVersion(sowId, sow.currentVersionNumber ?? 0);
+        if (surviving) {
+          await this.sowService.applyDocumentBilling(sowId, { adjustments: (surviving.inputs?.adjustments ?? []) as any, lineOverrides: surviving.inputs?.lineOverrides ?? [] });
+        }
+      }
     }
 
     await this.versionModel.updateOne({ _id: version._id }, { $set: { isDiscarded: true } }).exec();
