@@ -310,6 +310,15 @@ describe('the pricing basis a line states', () => {
     expect(line).toMatchObject({ unitCost: 50, multiplier: 4, runCount: 4, pricingDetails: details, sourceIndex: 2 });
   });
 
+  it('states an edited line as U x M with no breakdown and no catalog figure (12)', () => {
+    const details = [{ label: 'Reads', quantity: 4, unitPrice: 50, total: 200 }];
+    const line = toInvoiceServiceLine({ line: { ...pcr, cost: 160, unitCost: 40, multiplier: 4, catalogUnitCost: 50, catalogCost: 200, pricingDetails: details }, sourceIndex: 0 });
+    expect(line).toMatchObject({ cost: 160, unitCost: 40, multiplier: 4 });
+    expect(line.pricingDetails).toBeUndefined();
+    expect(line).not.toHaveProperty('catalogUnitCost');
+    expect(line).not.toHaveProperty('catalogCost');
+  });
+
   it('leaves the breakdown undefined on a legacy line rather than inventing a zero', () => {
     const line = toInvoiceServiceLine({ line: { ...pcr, pricingDetails: [] }, sourceIndex: 0 });
     expect(line.unitCost).toBeUndefined();

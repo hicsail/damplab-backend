@@ -636,6 +636,24 @@ describe('Fee Schedule: what a parameter-priced line was made of', () => {
   });
 });
 
+describe('Fee Schedule: a line priced on this SOW only (13)', () => {
+  const details = [{ label: 'Reads', quantity: 4, unitPrice: 50, total: 200 }];
+  const text = (line: any): string => calculateFieldValues(inputs({ services: [line], baseCost: line.cost, totalCost: line.cost }), ctx).feeSchedule;
+
+  it('prints U x M = total, with no breakdown rows and no catalog price', () => {
+    const v = text({ serviceId: 's1', name: 'PCR', description: '', cost: 160, unitCost: 40, multiplier: 4, catalogUnitCost: 50, catalogCost: 200, pricingDetails: details });
+    expect(v).toContain('- PCR — $40.00 x 4 = $160.00');
+    expect(v).not.toContain('Reads');
+    expect(v).not.toContain('$50.00');
+    expect(v).not.toContain('$200.00');
+  });
+
+  it('itemises the line again once the price is reset (7)', () => {
+    const v = text({ serviceId: 's1', name: 'PCR', description: '', cost: 200, unitCost: 50, multiplier: 4, pricingDetails: details });
+    expect(v).toContain('    - Reads — 4 x $50.00 = $200.00');
+  });
+});
+
 describe('the Fee Schedule and equipment-use lines', () => {
   const equipmentLine = { serviceId: 'e1', name: 'Plate reader time', description: 'Plate reader — 10 hrs/wk x 4 wks (estimate; billed on actual hours)', cost: 400, unitCost: 10, multiplier: 40 };
   const plainLine = { serviceId: 's1', name: 'PCR', description: 'Amplification', cost: 350, unitCost: 175, multiplier: 2 };
