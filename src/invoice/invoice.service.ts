@@ -10,6 +10,7 @@ import { SowVersionService } from '../sow/sow-version.service';
 import { User } from '../auth/user.interface';
 import { Role } from '../auth/roles/roles.enum';
 import { SOWStatus } from '../sow/sow.model';
+import { isOverriddenLine } from '../sow/line-overrides';
 import { JobChargeService, chargeInputError } from '../job-payment/job-charge.service';
 import { JobChargeKind } from '../job-payment/job-charge.model';
 import { ContractedServiceLine, JobBalanceService, JobChargeBreakdown, applyDraft } from '../job-payment/job-balance.service';
@@ -56,7 +57,10 @@ export function toInvoiceServiceLine({ line, sourceIndex }: ContractedServiceLin
     multiplier: line?.multiplier == null ? undefined : Number(line.multiplier),
     runCount: line?.runCount == null ? undefined : Number(line.runCount),
     category: line?.category == null ? '' : String(line.category),
-    pricingDetails: Array.isArray(line?.pricingDetails) && line.pricingDetails.length > 0 ? line.pricingDetails : undefined,
+    // An edited price is not the sum of the catalog parameters, so the breakdown
+    // would explain a figure the line no longer charges. The catalog figures
+    // are never copied: the customer sees only the SOW price.
+    pricingDetails: !isOverriddenLine(line) && Array.isArray(line?.pricingDetails) && line.pricingDetails.length > 0 ? line.pricingDetails : undefined,
     sourceIndex
   };
 }

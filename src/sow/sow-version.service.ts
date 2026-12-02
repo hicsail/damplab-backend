@@ -9,6 +9,7 @@ import { SOW_FIELD_CATALOG, fieldAllowsInitials, findFieldDefinition } from './s
 import { SOWService } from './sow.service';
 import { splitContractedLines, sumLineCosts } from '../pricing/service-pricing.util';
 import { assertSowContractWritable } from './sow-access';
+import { LineOverride, applyLineOverrides, assertNoEquipmentOverrides, linkLineNodeIds, normalizeLineOverrides } from './line-overrides';
 import { SaveSowVersionInput } from './dto/save-sow-version.input';
 import { SignSowInput } from './dto/sign-sow.input';
 import { User } from '../auth/user.interface';
@@ -123,6 +124,7 @@ export class SowVersionService {
   static toServiceLines(services: SOW['services'] | null | undefined): SowVersionInputs['services'] {
     return (services ?? []).map((s) => ({
       serviceId: String(s.serviceId ?? s._id ?? ''),
+      ...(s.nodeId != null ? { nodeId: String(s.nodeId) } : {}),
       name: s.name ?? 'Service',
       description: s.description ?? '',
       cost: Number(s.cost ?? 0),
@@ -134,7 +136,9 @@ export class SowVersionService {
       category: s.category ?? '',
       // Same reason: the invoice explains a parameter-priced line from these
       // rows, and a version that dropped them would bill an unexplained total.
-      pricingDetails: s.pricingDetails
+      pricingDetails: s.pricingDetails,
+      ...(s.catalogUnitCost != null ? { catalogUnitCost: s.catalogUnitCost } : {}),
+      ...(s.catalogCost != null ? { catalogCost: s.catalogCost } : {})
     }));
   }
 
@@ -143,6 +147,8 @@ export class SowVersionService {
     const durationDays = SowVersionService.parseDurationDays(timeline.duration);
     const periods: SowPeriod[] = timeline.startDate ? [{ startDate: new Date(timeline.startDate), durationDays, label: undefined }] : [];
 
+    const lineOverrides: LineOverride[] = (sow.pricing?.lineOverrides ?? []).map((o) => ({ nodeId: String(o.nodeId), unitCost: Number(o.unitCost) }));
+
     return {
       projectManager: sow.resources?.projectManager ?? '',
       projectLead: sow.resources?.projectLead ?? '',
@@ -150,7 +156,8 @@ export class SowVersionService {
       sowTitle: sow.sowTitle ?? '',
       scopeOfWork: sow.scopeOfWork ?? [],
       deliverables: sow.deliverables ?? [],
-      services: SowVersionService.toServiceLines(sow.services),
+      services: SowVersionService.toServiceLines(applyLineOverrides(sow.services ?? [], lineOverrides)),
+      lineOverrides,
       adjustments: (sow.pricing?.adjustments ?? [])
         .filter((a) => a.type !== SOWAdjustmentType.SPECIAL_TERM)
         .map((a) => ({
@@ -192,7 +199,9 @@ export class SowVersionService {
     // would silently zero the fee schedule, so fall back to job truth.
     const canCarry = previous != null && (previous.services ?? []).length > 0;
     const source = refresh || !canCarry ? live : (previous as SowVersionInputs);
-    const services = source.services ?? [];
+    // Line prices are document-owned and always current, like the adjustments
+    // read from `live` below, so they apply to whichever lines were chosen.
+    const services = applyLineOverrides(source.services ?? [], live.lineOverrides ?? []);
     const { contracted, equipment } = splitContractedLines(services);
     const baseCost = sumLineCosts(contracted);
     const estimatedEquipmentCost = sumLineCosts(equipment);
@@ -658,7 +667,16 @@ export class SowVersionService {
     // `liveServices`, already showed the current price. Cancelling a SOW and
     // recalculating was the visible case: the rows moved, the text did not.
     const refreshing = inputs.refreshFeeSchedule === true;
-    const live: SowVersionInputs = refreshing ? { ...stored, services: SowVersionService.toServiceLines(await this.sowService.liveServiceLines(sow)) } : stored;
+    // A draft list previews before it is saved; an omitted one is the stored list.
+    const draftOverrides = inputs.lineOverrides == null ? stored.lineOverrides : normalizeLineOverrides(inputs.lineOverrides);
+    // The save links before it prices, so the preview does the same. It does so
+    // only when there is a price to place, because ids print nowhere (A1).
+    const steps = !refreshing && (draftOverrides?.length ?? 0) > 0 ? await this.sowService.jobStepIds(sow) : [];
+    const storedLinked: SowVersionInputs = steps.length > 0 ? { ...stored, services: linkLineNodeIds(stored.services ?? [], steps) } : stored;
+    const live: SowVersionInputs = refreshing
+      ? { ...stored, services: SowVersionService.toServiceLines(await this.sowService.liveServiceLines(sow)), lineOverrides: draftOverrides }
+      : { ...storedLinked, lineOverrides: draftOverrides };
+    const previousInputs = steps.length > 0 && currentVersion?.inputs ? { ...currentVersion.inputs, services: linkLineNodeIds(currentVersion.inputs.services ?? [], steps) } : currentVersion?.inputs;
 
     const merged: SowVersionInputs = {
       ...stored,
@@ -671,7 +689,7 @@ export class SowVersionService {
       // The same choice the save path makes, so the preview quotes the figures a
       // save would actually store: carried forward from the current version
       // unless staff have hit Recalculate.
-      ...SowVersionService.feeScheduleInputs(live, currentVersion?.inputs, refreshing),
+      ...SowVersionService.feeScheduleInputs(live, previousInputs, refreshing),
       // Unsaved adjustment edits are previewed from the same derivation the save
       // path applies, so the preview quotes the figure the save would store
       // rather than whatever total the client happened to send with it.
@@ -745,40 +763,47 @@ export class SowVersionService {
     // Before any write below: a refused save must not leave billing edits behind.
     SowVersionService.assertPeriodsValid(input.inputs.periods ?? []);
 
-    // Adjustments first: the fee schedule text is generated from the billing
-    // core, so they have to be written before the document is composed or the
-    // saved text would describe the previous totals.
+    // Checked before any write: a refused save must not leave billing edits
+    // behind. Omitted (null) keeps the stored list; [] clears it.
+    const lineOverrides = input.inputs.lineOverrides == null ? undefined : normalizeLineOverrides(input.inputs.lineOverrides);
+    const refreshesFeeSchedule = input.refreshFeeSchedule === true;
+    if (lineOverrides?.length) {
+      // A Recalculate can bring in lines the stored core lacks, so check those too (D3).
+      const linesForCheck = [...(baseSow.services ?? []), ...(refreshesFeeSchedule ? await this.sowService.liveServiceLines(baseSow) : [])];
+      assertNoEquipmentOverrides(lineOverrides, linesForCheck);
+    }
+
+    // A1. A plain save gives the document's id-less lines the step ids it can be
+    // certain of. It writes them onto the core before the line prices, so a price
+    // sent for a just-linked step is kept, and onto the carried-forward lines,
+    // which the version is built from. A Recalculate links nothing here: its sync
+    // writes every id.
+    const steps = refreshesFeeSchedule ? [] : await this.sowService.jobStepIds(baseSow);
+
+    // Adjustments and line prices are document-owned: written to the billing
+    // core before the document is composed, because the fee schedule text is
+    // generated from it and would otherwise describe the previous totals.
     //
-    // Service lines are not sent — they come from the job spec via the workflow
-    // sync, and `deriveInputs` below reads them back off the SOW. That is what
-    // makes a plain Save the way a document catches up with a changed job.
-    const hasBillingEdits = input.inputs.adjustments !== undefined;
+    // Service lines still come from the job spec via the workflow sync, and
+    // `deriveInputs` below reads them back off the SOW. That is what makes a
+    // plain Save the way a document catches up with a changed job. Line prices
+    // are written after that sync so they apply to the lines it produced.
+    // Omitted and null alike mean "not sent, keep the stored list", for adjustments and line prices both.
+    const hasBillingEdits = input.inputs.adjustments != null || lineOverrides !== undefined;
     // Captured before the write so a lost pointer CAS below can put the billing
     // core back. Deleting the staged version row alone is not enough: the SOW's
     // figures would have moved with no version recording them, which the gate
     // then reads as a permanently stale document.
     //
-    // A Fee Schedule refresh moves the core too — it re-syncs service lines from
-    // the catalog below — so the capture covers both writes, and `services` as
-    // well as `pricing`. Before that sync existed nothing in this method touched
-    // `services`, which is why the capture used to be pricing-only.
-    const refreshesFeeSchedule = input.refreshFeeSchedule === true;
+    // `pricing` is restored whenever billing edits were sent. `services` is restored
+    // only when this save wrote them: a Recalculate (the sync rewrote them), or
+    // `applyDocumentBilling` reporting that a price moved. A save that only linked
+    // ids, or wrote adjustments, leaves `services` alone on a lost race, so it keeps
+    // its ids (they change no figure) and cannot overwrite a sync that landed since.
     const baseSowSnapshot = hasBillingEdits || refreshesFeeSchedule ? baseSow.toObject?.() ?? baseSow : undefined;
     const pricingBeforeBillingEdits = baseSowSnapshot?.pricing;
-    const servicesBeforeBillingEdits = refreshesFeeSchedule ? baseSowSnapshot?.services : undefined;
-    if (hasBillingEdits) {
-      await this.sowService.applyDocumentBilling(sowId, {
-        adjustments: (input.inputs.adjustments ?? []).map((a) => ({
-          type: a.type,
-          description: a.description,
-          amount: a.amount,
-          unitAmount: a.unitAmount,
-          multiplier: a.multiplier,
-          category: a.category,
-          reason: a.reason
-        })) as any
-      });
-    }
+    const servicesBeforeBillingEdits = baseSowSnapshot?.services;
+    let billingWroteServices = false;
 
     // A refresh means "adopt the current figures", so the billing core has to be
     // brought up to date before they are read back. The sync reprices every line
@@ -788,6 +813,26 @@ export class SowVersionService {
     // the `liveServices` resolver and then not saved.
     if (refreshesFeeSchedule) {
       await this.sowService.syncServicesFromJobWorkflows(String(baseSow.jobId));
+    } else {
+      await this.sowService.linkServiceNodeIds(sowId, steps);
+    }
+
+    if (hasBillingEdits) {
+      ({ wroteServices: billingWroteServices } = await this.sowService.applyDocumentBilling(sowId, {
+        adjustments:
+          input.inputs.adjustments == null
+            ? undefined
+            : (input.inputs.adjustments.map((a) => ({
+                type: a.type,
+                description: a.description,
+                amount: a.amount,
+                unitAmount: a.unitAmount,
+                multiplier: a.multiplier,
+                category: a.category,
+                reason: a.reason
+              })) as any),
+        lineOverrides
+      }));
     }
 
     const fresh = await this.requireSow(sowId);
@@ -800,7 +845,8 @@ export class SowVersionService {
     // Fee Schedule figures are a static record: they carry forward from the
     // previous version unless staff explicitly refreshed them. See
     // feeScheduleInputs for why this is a flag rather than figures on the wire.
-    const feeSchedule = SowVersionService.feeScheduleInputs(derived, current?.inputs, refreshesFeeSchedule);
+    const previous = refreshesFeeSchedule || !current?.inputs ? current?.inputs : { ...current.inputs, services: linkLineNodeIds(current.inputs.services ?? [], steps) };
+    const feeSchedule = SowVersionService.feeScheduleInputs(derived, previous, refreshesFeeSchedule);
     const inputs: SowVersionInputs = {
       ...derived,
       ...feeSchedule,
@@ -874,7 +920,7 @@ export class SowVersionService {
         // survive a save that never landed, leaving the document billing figures
         // no version accounts for.
         if (pricingBeforeBillingEdits !== undefined) {
-          await this.sowService.restoreDocumentBilling(sowId, pricingBeforeBillingEdits, servicesBeforeBillingEdits);
+          await this.sowService.restoreDocumentBilling(sowId, pricingBeforeBillingEdits, refreshesFeeSchedule || billingWroteServices ? servicesBeforeBillingEdits : undefined);
         }
       } finally {
         throw new ConflictException('This SOW changed while your draft was being saved. Reload and try again.');
@@ -934,8 +980,26 @@ export class SowVersionService {
       if (!updated) {
         throw new ConflictException('This SOW changed while the draft was being discarded. Reload and try again.');
       }
+
+      // The draft's save wrote its billing into the SOW's core, so discarding it must
+      // put back the billing of the version that is current again. Otherwise the core
+      // disagrees with that version, and a restored signed version reads as out of
+      // date, which blocks countersigning.
+      if (newest) {
+        await this.sowService.applyDocumentBilling(sowId, { adjustments: (newest.inputs?.adjustments ?? []) as any, lineOverrides: newest.inputs?.lineOverrides ?? [] });
+      }
     } else {
       updated = sow;
+      // A draft above the pointer is what a half-finished discard leaves: the pointer
+      // moved but the restore above threw, so the row was never marked. Finish the
+      // restore from the version the pointer now names, then mark the row. An older
+      // draft below the pointer never touched the core's current state, so it stays alone.
+      if (versionNumber > (sow.currentVersionNumber ?? 0)) {
+        const surviving = await this.getVersion(sowId, sow.currentVersionNumber ?? 0);
+        if (surviving) {
+          await this.sowService.applyDocumentBilling(sowId, { adjustments: (surviving.inputs?.adjustments ?? []) as any, lineOverrides: surviving.inputs?.lineOverrides ?? [] });
+        }
+      }
     }
 
     await this.versionModel.updateOne({ _id: version._id }, { $set: { isDiscarded: true } }).exec();

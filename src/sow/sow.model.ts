@@ -233,6 +233,17 @@ export class SOWDiscount {
   reason: string;
 }
 
+/** A price typed on one SOW for one job step, replacing the catalog unit price there. */
+@Schema({ _id: false })
+@ObjectType({ description: 'A per-SOW unit price for one job step' })
+export class SowLineOverride {
+  @Field(() => ID)
+  nodeId: string;
+
+  @Field(() => Float)
+  unitCost: number;
+}
+
 @Schema()
 @ObjectType({ description: 'Pricing information for a Statement of Work' })
 export class SOWPricing {
@@ -255,6 +266,10 @@ export class SOWPricing {
   @Prop({ required: true })
   @Field(() => Float, { description: 'Total cost after adjustments' })
   totalCost: number;
+
+  /** Stored, deliberately not exposed on GraphQL (decision D2): the editor reads the version's list. */
+  @Prop({ type: [mongoose.Schema.Types.Mixed], required: false })
+  lineOverrides?: SowLineOverride[];
 
   /**
    * @deprecated Dead field — see `SOWDiscount`.
@@ -318,6 +333,18 @@ export class SOWService {
   @Prop({ type: [{ type: mongoose.Schema.Types.Mixed }], required: false })
   @Field(() => [PricingDetail], { nullable: true, description: 'How unitCost was arrived at, for parameter-priced lines. Absent where there is nothing to itemise.' })
   pricingDetails?: PricingDetail[];
+
+  @Prop({ required: false })
+  @Field(() => ID, { nullable: true, description: 'The job step (workflow node) this line prices. Absent on lines written before node ids were recorded.' })
+  nodeId?: string;
+
+  @Prop({ required: false })
+  @Field(() => Float, { nullable: true, description: 'The catalog unit price this line replaces. Set only on a line priced on this SOW; null without internal-fields:read.' })
+  catalogUnitCost?: number;
+
+  @Prop({ required: false })
+  @Field(() => Float, { nullable: true, description: 'The catalog line total this line replaces. Set only on a line priced on this SOW; null without internal-fields:read.' })
+  catalogCost?: number;
 }
 
 @Schema()

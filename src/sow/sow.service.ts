@@ -9,6 +9,7 @@ import { Job } from '../job/job.model';
 import { DampLabServices } from '../services/damplab-services.services';
 import { calculateServiceCostBreakdown, equipmentLineDescription, extractRunCount, splitContractedLines, sumLineCosts, CustomerCategory } from '../pricing/service-pricing.util';
 import { SowVersionService } from './sow-version.service';
+import { applyLineOverrides, byNodeId, linkLineNodeIds, overridesOnLines, sameLineOverrides, JobStep, LineOverride } from './line-overrides';
 import { SowVersionInputs, SowPeriod } from './sow-version.model';
 import { labCalendarDay, adjustmentAmount, adjustmentMultiplier, periodOfPerformanceSpan } from './sow-field-calculator';
 import { equipmentSeedPeriods } from './sow-equipment-seed';
@@ -187,6 +188,7 @@ export class SOWService {
         return {
           _id: service.id,
           serviceId: service.id,
+          ...(service.nodeId ? { nodeId: String(service.nodeId) } : {}),
           name: service.name,
           description: equipmentLineDescription(service.description, service.formData),
           cost,
@@ -265,6 +267,12 @@ export class SOWService {
    * onto the SOW, and the accept-before-send gate fingerprints them to decide
    * whether the spec still matches what staff accepted. Lives here rather than
    * on JobResolver because both of those callers need it and neither owns it.
+   *
+   * Stored name, description and category carry over by node id. A core written
+   * before node ids existed falls back to position. In a partly linked core (a
+   * save links only the steps it is certain of), an id-less stored line goes to
+   * the next step of its own service, and a line that carries an id is never
+   * taken by position.
    */
   async collectSowServiceInputs(job: Job, existingServices: any[] = []): Promise<any[]> {
     const orderedNodes: any[] = [];
@@ -284,12 +292,28 @@ export class SOWService {
       }
     }
 
+    // Where each node's stored name, description and category come from.
+    const anyIds = existingServices.some((s) => s?.nodeId != null);
+    const byNode = new Map<string, any>();
+    const unlinked = new Map<string, any[]>();
+    if (anyIds) {
+      for (const s of existingServices) {
+        if (s?.nodeId != null) {
+          byNode.set(String(s.nodeId), s);
+        } else if (s) {
+          const key = String(s.serviceId ?? s._id ?? '');
+          unlinked.set(key, [...(unlinked.get(key) ?? []), s]);
+        }
+      }
+    }
+
     return orderedNodes.map((node: any, idx: number) => {
-      const existing = existingServices[idx];
       const serviceId = String(node.service?._id ?? node.service);
+      const existing = anyIds ? byNode.get(String(node._id)) ?? unlinked.get(serviceId)?.shift() : existingServices[idx];
 
       return {
         id: serviceId,
+        nodeId: String(node._id),
         name: existing?.name ?? node.label ?? 'Service',
         description: existing?.description ?? node.label ?? 'Service',
         // A line total, and only that. `node.price` is what calculateServiceCost
@@ -418,11 +442,60 @@ export class SOWService {
       const inputs = await this.collectSowServiceInputs(job, stored);
       if (inputs.length === 0) return stored;
 
-      return await this.transformServices(inputs, (job as any).customerCategory);
+      return applyLineOverrides(await this.transformServices(inputs, (job as any).customerCategory), (sow.pricing as any)?.lineOverrides ?? []);
     } catch (error) {
       this.logger.warn(`Could not price live service lines for SOW ${String((sow as any)._id)}; falling back to the stored billing core`, error instanceof Error ? error.stack : error);
       return stored;
     }
+  }
+
+  /**
+   * A1. The job's steps as (serviceId, nodeId), in node order, priced from
+   * nothing. Unlike `liveServiceLines` this neither reprices nor falls back to
+   * the id-less stored core: it is the set a save links old lines against.
+   * [] when the job cannot be read, because a save must not fail for want of a link.
+   */
+  async jobStepIds(sow: Pick<SOW, 'jobId'>): Promise<JobStep[]> {
+    try {
+      const job = await this.getJobForSow(sow);
+      if (!job) return [];
+      const inputs = await this.collectSowServiceInputs(job);
+      return inputs.map((s) => ({ serviceId: String(s.id), nodeId: String(s.nodeId) }));
+    } catch (error) {
+      this.logger.warn(`Could not read the job steps for SOW with job ${String((sow as any)?.jobId)}; no lines will be linked`, error instanceof Error ? error.stack : error);
+      return [];
+    }
+  }
+
+  /**
+   * A1. Writes the step ids `linkLineNodeIds` can give the stored lines, and
+   * only that, one `services.<i>.nodeId` at a time under a filter that the lines
+   * are still as read. Returns whether it wrote. The write is safe because it adds a
+   * key that neither fingerprint reads and changes no figure; `updatedAt` is
+   * left alone, since a link is not an edit.
+   */
+  async linkServiceNodeIds(sowId: string, steps: readonly JobStep[]): Promise<boolean> {
+    if (steps.length === 0) return false;
+    const sow = await this.sowModel.findById(sowId).exec();
+    if (!sow) throw new NotFoundException(`SOW with ID ${sowId} not found`);
+    const before = (sow.services ?? []) as any[];
+    const linked = linkLineNodeIds(before, steps);
+    if (linked.every((line, i) => line === before[i])) return false;
+    // Sets only `services.<i>.nodeId` for the lines the link changed, and only while each
+    // is still the line that was read (same service) and still has no id. A job sync that
+    // lands between the read and this write has already written its own ids, so a miss
+    // writes nothing and is not retried.
+    const $set: Record<string, string> = {};
+    const filter: Record<string, unknown> = { _id: sowId };
+    linked.forEach((line, i) => {
+      if (line === before[i]) return;
+      const field = before[i].serviceId != null ? 'serviceId' : '_id';
+      filter[`services.${i}.${field}`] = before[i][field];
+      filter[`services.${i}.nodeId`] = null;
+      $set[`services.${i}.nodeId`] = String(line.nodeId);
+    });
+    const written = await this.sowModel.findOneAndUpdate(filter, { $set }).exec();
+    return written != null;
   }
 
   /**
@@ -452,37 +525,65 @@ export class SOWService {
   }
 
   /**
-   * Writes the adjustments a staff member changed in the SOW editor back to the
-   * billing core, then recomputes the totals.
+   * Writes the adjustments and line prices a staff member changed in the SOW
+   * editor back to the billing core, then recomputes the totals.
    *
-   * Service lines are deliberately NOT writable from the document. Their figures
-   * come from the job spec — the thing the customer proposed and the lab
-   * accepted — via transformServices on the workflow sync path, which is the
-   * single writer. Staff alter what a document bills by adding a DISCOUNT or
-   * ADDITIONAL_COST adjustment, which the customer can see as its own line with
-   * its own reason, rather than by silently rewriting a price the customer
-   * already agreed to.
+   * Service lines still come from the job spec — the thing the customer proposed
+   * and the lab accepted — via transformServices on the workflow sync path. But
+   * the SOW may price a line itself through `pricing.lineOverrides`, and this
+   * method is where that list is written and applied. It writes only what the
+   * save changed: `services` only when applying the list moved at least one
+   * line, and `pricing.lineOverrides` only when the kept list differs from the
+   * stored one (ignoring order; an absent stored list equals []). An
+   * adjustments-only save, or one that repeats the stored prices, leaves the
+   * lines alone, so a sync cannot be clobbered mid-edit.
    *
-   * baseCost and totalCost are still derived here, and only from values already
-   * on the SOW.
+   * A sent list keeps only the overrides whose node is on the document (an
+   * override for a step that left the job is dropped silently). Callers pass
+   * already-normalised lists; the stored list is kept sorted by node id.
+   *
+   * baseCost and totalCost are derived here, only from the lines the SOW holds.
+   *
+   * Returns the updated SOW and whether `services` was written, so a caller
+   * that must undo the write restores the lines only when it changed them.
    */
-  async applyDocumentBilling(sowId: string, changes: { adjustments?: CreateSOWInput['pricing']['adjustments'] }): Promise<SOW> {
+  async applyDocumentBilling(sowId: string, changes: { adjustments?: CreateSOWInput['pricing']['adjustments']; lineOverrides?: LineOverride[] }): Promise<{ sow: SOW; wroteServices: boolean }> {
     const sow = await this.sowModel.findById(sowId).exec();
     if (!sow) throw new NotFoundException(`SOW with ID ${sowId} not found`);
 
-    const services = sow.services ?? [];
+    let services = sow.services ?? [];
+    let writeServices = false;
+    let lineOverrides: LineOverride[] | undefined;
+    if (changes.lineOverrides) {
+      const kept = overridesOnLines(changes.lineOverrides, services as any).sort(byNodeId);
+      // applyLineOverrides hands back a line it did not change by reference, so a save
+      // that moves no price writes no lines, and cannot overwrite a sync that landed
+      // since the read above.
+      const priced = applyLineOverrides(services as any[], kept) as typeof services;
+      if (priced.some((line, i) => line !== services[i])) {
+        services = priced;
+        writeServices = true;
+      }
+      // Stamped only when the list differs from the stored one (order and an absent list aside),
+      // so a legacy SOW is not given `lineOverrides: []` by a save that touches no price.
+      if (!sameLineOverrides(kept, (sow.pricing as any)?.lineOverrides)) lineOverrides = kept;
+    }
     const adjustments = changes.adjustments ? this.transformPricingAdjustments(changes.adjustments) : sow.pricing?.adjustments ?? [];
 
     const baseCost = this.calculateBaseCost(services);
     const totalCost = this.calculateTotalCost(baseCost, adjustments);
     const estimatedEquipmentCost = this.calculateEstimatedEquipmentCost(services);
 
-    const updated = await this.sowModel
-      .findByIdAndUpdate(sowId, { $set: { pricing: { ...(sow.pricing ?? {}), baseCost, adjustments, totalCost, estimatedEquipmentCost }, updatedAt: new Date() } }, { new: true })
-      .exec();
+    const $set: Record<string, unknown> = {
+      pricing: { ...(sow.pricing ?? {}), baseCost, adjustments, totalCost, estimatedEquipmentCost, ...(lineOverrides ? { lineOverrides } : {}) },
+      updatedAt: new Date()
+    };
+    if (writeServices) $set.services = services;
+
+    const updated = await this.sowModel.findByIdAndUpdate(sowId, { $set }, { new: true }).exec();
 
     if (!updated) throw new NotFoundException(`SOW with ID ${sowId} not found`);
-    return updated;
+    return { sow: updated, wroteServices: writeServices };
   }
 
   /**
@@ -745,7 +846,16 @@ export class SOWService {
     // Transform services if provided
     let services = sow.services;
     if (updateSOWInput.services) {
-      services = await this.transformServices(updateSOWInput.services, (job as any)?.customerCategory);
+      let rebuilt = await this.transformServices(updateSOWInput.services, (job as any)?.customerCategory);
+      // Lines that arrive over the API carry no step id (`SOWServiceInput.nodeId` is not
+      // a GraphQL field), so the SOW's line prices would find nothing to match. Give
+      // them ids first. The job sync builds its lines with ids already and never gets here.
+      if (rebuilt.some((line: any) => !line.nodeId)) {
+        const steps = await this.jobStepIds(sow);
+        const sameSequence = steps.length === rebuilt.length && rebuilt.every((line: any, i: number) => String(line.serviceId ?? line._id ?? '') === steps[i].serviceId);
+        rebuilt = sameSequence ? rebuilt.map((line: any, i: number) => (line.nodeId ? line : { ...line, nodeId: steps[i].nodeId })) : linkLineNodeIds(rebuilt, steps);
+      }
+      services = applyLineOverrides(rebuilt, (sow.pricing as any)?.lineOverrides ?? []);
     }
 
     // Transform pricing adjustments if provided
@@ -776,18 +886,19 @@ export class SOWService {
       const baseCost = this.calculateBaseCost(services);
       const totalCost = this.calculateTotalCost(baseCost, adjustments);
       this.validatePricingConsistency(updateSOWInput.pricing, baseCost, totalCost);
-      // Carries the stored value forward, and ignores any new one from the input.
-      // Note this assignment REPLACES the whole pricing object, so omitting the key
-      // would not merely stop refreshing the field — it would erase a legacy
-      // document's stored discount on the next unrelated pricing edit. Preserving
-      // it keeps the deprecation non-destructive; the field goes away when the
-      // field goes away.
+      // Merges onto the stored pricing instead of re-listing its fields. The
+      // assignment REPLACES the whole pricing object, so a field left out would be
+      // erased on the next unrelated pricing edit: a legacy document's stored
+      // `discount` (carried forward, any new one from the input ignored, so the
+      // deprecation stays non-destructive) and the SOW's `lineOverrides` (design
+      // §3: the list must survive every sync, or the next job change would
+      // silently reprice the lines the lab edited) among them.
       updateData.pricing = {
+        ...(sow.pricing ?? {}),
         baseCost,
         adjustments,
         totalCost,
-        estimatedEquipmentCost: this.calculateEstimatedEquipmentCost(services),
-        discount: sow.pricing.discount
+        estimatedEquipmentCost: this.calculateEstimatedEquipmentCost(services)
       };
     }
     if (updateSOWInput.terms !== undefined) updateData.terms = updateSOWInput.terms;

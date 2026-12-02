@@ -1,6 +1,7 @@
 import { SowField, SowFieldKind, SowVersionInputs, SowPeriod } from './sow-version.model';
 import { SOWAdjustmentType } from './sow.model';
 import { CUSTOM_FIELD_ORDER_BASE, SOW_FIELD_CATALOG, SOW_PROSE_DEFAULTS, SowFieldDefinition, customerCategoryLabel, findFieldDefinition, isCustomFieldKey } from './sow-field-defaults';
+import { isOverriddenLine } from './line-overrides';
 import { splitContractedLines, sumLineCosts } from '../pricing/service-pricing.util';
 
 /**
@@ -254,7 +255,12 @@ function buildFeeSchedule(inputs: SowVersionInputs): string {
     // which is the normal case for option pricing — so the customer could not
     // see what they were being billed for. Lines with nothing to itemise render
     // exactly as they did, so no already-issued document's text moves.
-    const detailRows = (s.pricingDetails ?? []).map((d) => `    - ${d.label} — ${formatMultiplier(Number(d.quantity))} x ${formatCurrency(Number(d.unitPrice))} = ${formatCurrency(Number(d.total))}`);
+    //
+    // An edited price is not the sum of the catalog parameters, so the breakdown
+    // would explain a figure the line no longer charges.
+    const detailRows = (isOverriddenLine(s) ? [] : s.pricingDetails ?? []).map(
+      (d) => `    - ${d.label} — ${formatMultiplier(Number(d.quantity))} x ${formatCurrency(Number(d.unitPrice))} = ${formatCurrency(Number(d.total))}`
+    );
     return [`- ${headline}`, ...detailRows].join('\n');
   };
 
