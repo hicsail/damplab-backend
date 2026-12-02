@@ -795,12 +795,15 @@ export class SowVersionService {
     // figures would have moved with no version recording them, which the gate
     // then reads as a permanently stale document.
     //
-    // The rollback must cover `services` whenever the sync or a price list
-    // moves them, not only `pricing`.
-    // A save that only linked and then loses the race keeps its ids, which change no figure.
+    // `pricing` is restored whenever billing edits were sent. `services` is restored
+    // only when this save wrote them: a Recalculate (the sync rewrote them), or
+    // `applyDocumentBilling` reporting that a price moved. A save that only linked
+    // ids, or wrote adjustments, leaves `services` alone on a lost race, so it keeps
+    // its ids (they change no figure) and cannot overwrite a sync that landed since.
     const baseSowSnapshot = hasBillingEdits || refreshesFeeSchedule ? baseSow.toObject?.() ?? baseSow : undefined;
     const pricingBeforeBillingEdits = baseSowSnapshot?.pricing;
-    const servicesBeforeBillingEdits = refreshesFeeSchedule || lineOverrides !== undefined ? baseSowSnapshot?.services : undefined;
+    const servicesBeforeBillingEdits = baseSowSnapshot?.services;
+    let billingWroteServices = false;
 
     // A refresh means "adopt the current figures", so the billing core has to be
     // brought up to date before they are read back. The sync reprices every line
@@ -815,7 +818,7 @@ export class SowVersionService {
     }
 
     if (hasBillingEdits) {
-      await this.sowService.applyDocumentBilling(sowId, {
+      ({ wroteServices: billingWroteServices } = await this.sowService.applyDocumentBilling(sowId, {
         adjustments:
           input.inputs.adjustments == null
             ? undefined
@@ -829,7 +832,7 @@ export class SowVersionService {
                 reason: a.reason
               })) as any),
         lineOverrides
-      });
+      }));
     }
 
     const fresh = await this.requireSow(sowId);
@@ -917,7 +920,7 @@ export class SowVersionService {
         // survive a save that never landed, leaving the document billing figures
         // no version accounts for.
         if (pricingBeforeBillingEdits !== undefined) {
-          await this.sowService.restoreDocumentBilling(sowId, pricingBeforeBillingEdits, servicesBeforeBillingEdits);
+          await this.sowService.restoreDocumentBilling(sowId, pricingBeforeBillingEdits, refreshesFeeSchedule || billingWroteServices ? servicesBeforeBillingEdits : undefined);
         }
       } finally {
         throw new ConflictException('This SOW changed while your draft was being saved. Reload and try again.');

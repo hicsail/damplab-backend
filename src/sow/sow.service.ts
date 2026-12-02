@@ -543,8 +543,11 @@ export class SOWService {
    * already-normalised lists; the stored list is kept sorted by node id.
    *
    * baseCost and totalCost are derived here, only from the lines the SOW holds.
+   *
+   * Returns the updated SOW and whether `services` was written, so a caller
+   * that must undo the write restores the lines only when it changed them.
    */
-  async applyDocumentBilling(sowId: string, changes: { adjustments?: CreateSOWInput['pricing']['adjustments']; lineOverrides?: LineOverride[] }): Promise<SOW> {
+  async applyDocumentBilling(sowId: string, changes: { adjustments?: CreateSOWInput['pricing']['adjustments']; lineOverrides?: LineOverride[] }): Promise<{ sow: SOW; wroteServices: boolean }> {
     const sow = await this.sowModel.findById(sowId).exec();
     if (!sow) throw new NotFoundException(`SOW with ID ${sowId} not found`);
 
@@ -580,7 +583,7 @@ export class SOWService {
     const updated = await this.sowModel.findByIdAndUpdate(sowId, { $set }, { new: true }).exec();
 
     if (!updated) throw new NotFoundException(`SOW with ID ${sowId} not found`);
-    return updated;
+    return { sow: updated, wroteServices: writeServices };
   }
 
   /**

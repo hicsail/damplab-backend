@@ -127,7 +127,7 @@ describe('normalizeLineOverrides (15)', () => {
     expect(normalizeLineOverrides([{ nodeId: 'node-1', unitCost: 0 }])).toEqual([{ nodeId: 'node-1', unitCost: 0 }]);
   });
 
-  it.each([[-0.01], [NaN], [Infinity]])('refuses a unit price of %p', (unitCost) => {
+  it.each([[-0.01], [NaN], [Infinity], [1e307]])('refuses a unit price of %p', (unitCost) => {
     expect(() => normalizeLineOverrides([{ nodeId: 'node-1', unitCost }])).toThrow(BadRequestException);
   });
 
