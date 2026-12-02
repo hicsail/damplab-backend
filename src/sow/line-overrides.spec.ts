@@ -68,14 +68,57 @@ describe('applyLineOverrides', () => {
 });
 
 describe('isOverriddenLine', () => {
-  it('is true only for a line carrying a catalog unit price', () => {
-    expect(isOverriddenLine({ catalogUnitCost: 0 })).toBe(true);
-    expect(isOverriddenLine({ catalogUnitCost: null })).toBe(false);
+  it('is true for a line carrying a catalog total, with or without a catalog unit price', () => {
+    expect(isOverriddenLine({ catalogCost: 0 })).toBe(true);
+    expect(isOverriddenLine({ catalogCost: 20 })).toBe(true);
+    expect(isOverriddenLine({ catalogCost: 20, catalogUnitCost: 5 })).toBe(true);
+    expect(isOverriddenLine({ catalogCost: null })).toBe(false);
+    expect(isOverriddenLine({ catalogUnitCost: 5 })).toBe(false);
     expect(isOverriddenLine(pcr)).toBe(false);
   });
 });
 
+describe('applyLineOverrides on a line stored with no unitCost (F9)', () => {
+  const noUnit = { serviceId: 'svc-d', nodeId: 'node-4', name: 'Quote', description: '', cost: 75, multiplier: 1 };
+  const price = [{ nodeId: 'node-4', unitCost: 60 }];
+
+  it('override then reset returns the line exactly, with no unitCost', () => {
+    const [applied] = applyLineOverrides([noUnit], price);
+    expect(applied).toMatchObject({ unitCost: 60, cost: 60, catalogCost: 75 });
+    expect('catalogUnitCost' in applied).toBe(false);
+    const [restored] = applyLineOverrides([applied], []);
+    expect(restored).toStrictEqual(noUnit);
+    expect('unitCost' in restored).toBe(false);
+  });
+
+  it('override then reset returns a line that had a unitCost exactly', () => {
+    const [applied] = applyLineOverrides([pcr], [{ nodeId: 'node-1', unitCost: 40 }]);
+    expect(applyLineOverrides([applied], [])[0]).toStrictEqual(pcr);
+  });
+
+  it('re-applying an override to the overridden line is idempotent, and re-pricing keeps the base', () => {
+    const once = applyLineOverrides([noUnit], price);
+    expect(applyLineOverrides(once, price)).toStrictEqual(once);
+    const repriced = applyLineOverrides(once, [{ nodeId: 'node-4', unitCost: 10 }]);
+    expect(repriced[0]).toMatchObject({ unitCost: 10, cost: 10, catalogCost: 75 });
+    expect('catalogUnitCost' in repriced[0]).toBe(false);
+    expect(applyLineOverrides(repriced, [])[0]).toStrictEqual(noUnit);
+  });
+});
+
 describe('normalizeLineOverrides (15)', () => {
+  it('returns the list sorted by node id', () => {
+    expect(
+      normalizeLineOverrides([
+        { nodeId: 'node-b', unitCost: 1 },
+        { nodeId: 'node-a', unitCost: 2 }
+      ])
+    ).toEqual([
+      { nodeId: 'node-a', unitCost: 2 },
+      { nodeId: 'node-b', unitCost: 1 }
+    ]);
+  });
+
   it('rounds each price to the cent', () => {
     expect(normalizeLineOverrides([{ nodeId: 'node-1', unitCost: 39.999 }])).toEqual([{ nodeId: 'node-1', unitCost: 40 }]);
   });

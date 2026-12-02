@@ -20,14 +20,16 @@ export function round2(n: number): number {
   return Math.round(n * 100) / 100;
 }
 
+/** An overridden line always carries `catalogCost`; `catalogUnitCost` is absent when the line stored no unit price. */
 export function isOverriddenLine(line: Partial<OverridableLine> | null | undefined): boolean {
-  return line?.catalogUnitCost != null;
+  return line?.catalogCost != null;
 }
 
 /**
  * Prices each line that has an override at the override's unit price, keeping the catalog figures it
  * replaced. Works from those catalog figures, so re-applying is idempotent, and restores them
- * exactly when the override is gone. Equipment-use lines and lines without a node id are never priced.
+ * exactly when the override is gone: a line stored with no `unitCost` comes back with none.
+ * Equipment-use lines and lines without a node id are never priced.
  */
 export function applyLineOverrides<T extends OverridableLine>(lines: readonly T[] | null | undefined, overrides: readonly LineOverride[] | null | undefined): T[] {
   const byNode = new Map<string, number>();
@@ -35,8 +37,9 @@ export function applyLineOverrides<T extends OverridableLine>(lines: readonly T[
 
   return (lines ?? []).map((line): T => {
     const overridden = isOverriddenLine(line);
-    const baseUnit = line.catalogUnitCost ?? line.unitCost ?? line.cost;
-    const baseTotal = line.catalogCost ?? line.cost;
+    // On an overridden line the current unitCost is the override, so the base is the catalog pair.
+    const baseUnit = overridden ? line.catalogUnitCost : line.unitCost;
+    const baseTotal = overridden ? line.catalogCost : line.cost;
     const price = line.nodeId != null ? byNode.get(line.nodeId) : undefined;
 
     if (price !== undefined && !isEquipmentLineDescription(line.description)) {
@@ -45,12 +48,12 @@ export function applyLineOverrides<T extends OverridableLine>(lines: readonly T[
       const { catalogUnitCost, catalogCost, ...rest } = line;
       const m = Number(line.multiplier);
       const multiplier = Number.isFinite(m) && m > 0 ? m : 1;
-      return { ...rest, catalogUnitCost: baseUnit, catalogCost: baseTotal, unitCost: price, cost: round2(price * multiplier) } as unknown as T;
+      return { ...rest, ...(baseUnit != null ? { catalogUnitCost: baseUnit } : {}), catalogCost: baseTotal, unitCost: price, cost: round2(price * multiplier) } as unknown as T;
     }
     if (overridden) {
       // eslint-disable-next-line @typescript-eslint/no-unused-vars
-      const { catalogUnitCost, catalogCost, ...rest } = line;
-      return { ...rest, unitCost: baseUnit, cost: baseTotal } as unknown as T;
+      const { catalogUnitCost, catalogCost, unitCost, ...rest } = line;
+      return { ...rest, ...(baseUnit != null ? { unitCost: baseUnit } : {}), cost: baseTotal } as unknown as T;
     }
     return line;
   });
@@ -58,7 +61,8 @@ export function applyLineOverrides<T extends OverridableLine>(lines: readonly T[
 
 export function normalizeLineOverrides(input: ReadonlyArray<{ nodeId: string; unitCost: number }>): LineOverride[] {
   const seen = new Set<string>();
-  return input.map(({ nodeId, unitCost }) => {
+  // Sorted by node id, so every stored list has one order and a reordered list reads as equal.
+  const list = input.map(({ nodeId, unitCost }) => {
     if (typeof unitCost !== 'number' || !Number.isFinite(unitCost) || unitCost < 0) {
       throw new BadRequestException('Each line price must be a number of zero or more.');
     }
@@ -67,6 +71,7 @@ export function normalizeLineOverrides(input: ReadonlyArray<{ nodeId: string; un
     seen.add(id);
     return { nodeId: id, unitCost: round2(unitCost) };
   });
+  return list.sort((x, y) => (x.nodeId < y.nodeId ? -1 : x.nodeId > y.nodeId ? 1 : 0));
 }
 
 export function assertNoEquipmentOverrides(overrides: readonly LineOverride[], lines: readonly OverridableLine[]): void {
