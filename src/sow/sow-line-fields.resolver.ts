@@ -1,20 +1,21 @@
 import { Float, Resolver, ResolveField, Parent } from '@nestjs/graphql';
 import { SOWService as SOWServiceLine, SowLineOverride } from './sow.model';
 import { SowVersionService as SowVersionServiceLine, SowVersionInputs } from './sow-version.model';
-import { hasPermission } from '../auth/permissions/permissions';
-import { Permission } from '../auth/permissions/permission.enum';
+import { canSeeAllPricingTiers } from '../pricing/pricing-visibility';
 import { CurrentUser } from '../auth/user.decorator';
 import { User } from '../auth/user.interface';
 
 type CatalogLine = { catalogUnitCost?: number; catalogCost?: number };
 
-const catalogUnitCost = (line: CatalogLine, user: User): number | null => (hasPermission(user, Permission.InternalFieldsRead) ? line.catalogUnitCost ?? null : null);
-const catalogCost = (line: CatalogLine, user: User): number | null => (hasPermission(user, Permission.InternalFieldsRead) ? line.catalogCost ?? null : null);
+const catalogUnitCost = (line: CatalogLine, user: User): number | null => (canSeeAllPricingTiers(user) ? line.catalogUnitCost ?? null : null);
+const catalogCost = (line: CatalogLine, user: User): number | null => (canSeeAllPricingTiers(user) ? line.catalogCost ?? null : null);
 
 /**
  * Gates the catalog figures of a SOW service line behind `internal-fields:read`.
  * The type appears in `SOW.services`, `liveServices`, `billableServices` and version
- * `inputs.services`; this resolver covers `SOW.services` and the live/billable lists.
+ * `inputs.services`; this resolver covers `SOW.services`. `liveServices`, `billableServices`
+ * and version `inputs.services` resolve as `SowVersionService`, so
+ * `SowVersionServiceLineFieldsResolver` covers them.
  * Aliased imports: `SOWService` and `SowVersionService` are also Nest service names.
  */
 @Resolver(() => SOWServiceLine)
@@ -30,7 +31,7 @@ export class SowServiceLineFieldsResolver {
   }
 }
 
-/** The same gate for the frozen version line, covering version `inputs.services`. */
+/** The same gate for `SowVersionService`: `liveServices`, `billableServices` and version `inputs.services`. */
 @Resolver(() => SowVersionServiceLine)
 export class SowVersionServiceLineFieldsResolver {
   @ResolveField(() => Float, { nullable: true })

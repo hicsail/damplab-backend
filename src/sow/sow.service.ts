@@ -846,7 +846,16 @@ export class SOWService {
     // Transform services if provided
     let services = sow.services;
     if (updateSOWInput.services) {
-      services = applyLineOverrides(await this.transformServices(updateSOWInput.services, (job as any)?.customerCategory), (sow.pricing as any)?.lineOverrides ?? []);
+      let rebuilt = await this.transformServices(updateSOWInput.services, (job as any)?.customerCategory);
+      // Lines that arrive over the API carry no step id (`SOWServiceInput.nodeId` is not
+      // a GraphQL field), so the SOW's line prices would find nothing to match. Give
+      // them ids first. The job sync builds its lines with ids already and never gets here.
+      if (rebuilt.some((line: any) => !line.nodeId)) {
+        const steps = await this.jobStepIds(sow);
+        const sameSequence = steps.length === rebuilt.length && rebuilt.every((line: any, i: number) => String(line.serviceId ?? line._id ?? '') === steps[i].serviceId);
+        rebuilt = sameSequence ? rebuilt.map((line: any, i: number) => (line.nodeId ? line : { ...line, nodeId: steps[i].nodeId })) : linkLineNodeIds(rebuilt, steps);
+      }
+      services = applyLineOverrides(rebuilt, (sow.pricing as any)?.lineOverrides ?? []);
     }
 
     // Transform pricing adjustments if provided

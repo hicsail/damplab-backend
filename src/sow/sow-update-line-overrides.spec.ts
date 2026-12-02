@@ -224,3 +224,58 @@ describe('SOWService.jobStepIds and linkServiceNodeIds (A1)', () => {
     expect(doc.services.map((l: any) => l.nodeId)).toEqual([undefined, undefined]);
   });
 });
+
+describe('SOWService.update with id-less wire services (F23)', () => {
+  const bare = (multiplier: number): any => {
+    const line = pcr(multiplier);
+    delete line.nodeId;
+    return line;
+  };
+  const gel = (): any => {
+    const line = { ...bare(1), serviceId: 'svc-b', _id: 'svc-b', name: 'Gel', unitCost: 10, cost: 10 };
+    return line;
+  };
+  const twoSteps = [
+    { id: 'svc-a', nodeId: 'node-1' },
+    { id: 'svc-a', nodeId: 'node-2' }
+  ];
+  const wire = { services: [{ id: 'svc-a', name: 'PCR', description: '', category: 'molecular-biology', cost: 400 }] } as any;
+  const secondOverridden = { ...pcr(4), nodeId: 'node-2', unitCost: 40, cost: 160, catalogUnitCost: 50, catalogCost: 200 };
+  const secondList = [{ nodeId: 'node-2', unitCost: 40 }];
+
+  it('keeps the edited price on the second of two lines for one service, and gives both their step ids', async () => {
+    const { service, doc } = harness({ services: [{ ...pcr(4), nodeId: 'node-1' }, secondOverridden], pricing: { baseCost: 360, adjustments: [], totalCost: 360, lineOverrides: secondList } }, [
+      bare(4),
+      bare(4)
+    ]);
+    (service as any).collectSowServiceInputs = async (): Promise<any[]> => twoSteps;
+    await service.update('sow-1', wire);
+    expect(doc.services.map((l: any) => l.nodeId)).toEqual(['node-1', 'node-2']);
+    expect(doc.services[0]).toMatchObject({ unitCost: 50, cost: 200 });
+    expect(doc.services[0].catalogUnitCost).toBeUndefined();
+    expect(doc.services[1]).toMatchObject({ unitCost: 40, cost: 160, catalogUnitCost: 50, catalogCost: 200 });
+    expect(doc.pricing.lineOverrides).toEqual(secondList);
+    expect(doc.pricing).toMatchObject({ baseCost: 360, totalCost: 360 });
+  });
+
+  it('links only the services it is certain of when the sequence does not match the steps, without an error', async () => {
+    const { service, doc } = harness({ services: [], pricing: { baseCost: 0, adjustments: [], totalCost: 0 } }, [bare(4), gel(), bare(4)]);
+    (service as any).collectSowServiceInputs = async (): Promise<any[]> => twoSteps.concat([{ id: 'svc-b', nodeId: 'node-3' }]);
+    await service.update('sow-1', wire);
+    expect(doc.services.map((l: any) => l.nodeId)).toEqual([undefined, 'node-3', undefined]);
+  });
+
+  it('leaves the lines id-less, without an error, when the job cannot be read', async () => {
+    const { service, doc } = harness({ services: [], pricing: { adjustments: [] } }, [bare(4)]);
+    (service as any).getJobForSow = async (): Promise<any> => null;
+    await service.update('sow-1', wire);
+    expect(doc.services[0].nodeId).toBeUndefined();
+  });
+
+  it('never reads the job steps when every rebuilt line already carries an id (the sync path)', async () => {
+    const { service } = harness({ services: [overridden], pricing: { baseCost: 160, adjustments: [], totalCost: 160, lineOverrides: list } }, [pcr(4)]);
+    const spy = jest.spyOn(service, 'jobStepIds');
+    await service.update('sow-1', syncInput);
+    expect(spy).not.toHaveBeenCalled();
+  });
+});
