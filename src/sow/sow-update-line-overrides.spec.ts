@@ -22,7 +22,21 @@ function harness(stored: { services: any[]; pricing: any }, rebuilt: any[] = [])
   const doc: any = { _id: 'sow-1', jobId: 'job-1', ...stored };
   const sowModel: any = {
     findById: () => ({ exec: async () => doc }),
-    findByIdAndUpdate: (_id: string, u: any) => ({ exec: async () => Object.assign(doc, u.$set) })
+    findByIdAndUpdate: (_id: string, u: any) => ({ exec: async () => Object.assign(doc, u.$set) }),
+    // The per-index link write: honours dotted `services.<i>.<field>` paths in the filter and the $set.
+    findOneAndUpdate: (filter: any, u: any) => ({
+      exec: async (): Promise<any> => {
+        const read = (path: string): unknown => path.split('.').reduce((v: any, k) => (v == null ? undefined : v[k]), doc);
+        const holds = Object.entries(filter).every(([path, want]) => (want === null ? read(path) == null : read(path) === want));
+        if (!holds) return null;
+        for (const [path, value] of Object.entries(u.$set)) {
+          const keys = path.split('.');
+          const last = keys.pop() as string;
+          keys.reduce((v: any, k) => v[k], doc)[last] = value;
+        }
+        return doc;
+      }
+    })
   };
   const jobService: any = { findById: async () => ({ _id: 'job-1', customerCategory: 'INTERNAL_CUSTOMERS' }) };
   // Neither the catalog nor the workflow layer is given a write method: an
@@ -111,7 +125,65 @@ describe('SOWService.jobStepIds and linkServiceNodeIds (A1)', () => {
     const { service } = harness({ services: [unlinked(), unlinked()], pricing: {} });
     const write = jest.fn();
     (service as any).sowModel.findByIdAndUpdate = write;
+    (service as any).sowModel.findOneAndUpdate = write;
     expect(await service.linkServiceNodeIds('sow-1', [{ serviceId: 'svc-a', nodeId: 'node-1' }])).toBe(false);
     expect(write).not.toHaveBeenCalled();
+  });
+
+  it('sets only the node id of each line it linked, naming no other field (F7)', async () => {
+    const gel = { ...pcr(1), serviceId: 'svc-b', _id: 'svc-b', name: 'Gel' };
+    delete gel.nodeId;
+    const { service, doc } = harness({ services: [unlinked(), { ...gel }], pricing: {} });
+    const calls: any[] = [];
+    const real = (service as any).sowModel.findOneAndUpdate;
+    (service as any).sowModel.findOneAndUpdate = (filter: any, u: any): any => {
+      calls.push({ filter, u });
+      return real(filter, u);
+    };
+    const whole = jest.fn();
+    (service as any).sowModel.findByIdAndUpdate = whole;
+    expect(await service.linkServiceNodeIds('sow-1', [{ serviceId: 'svc-a', nodeId: 'node-1' }])).toBe(true);
+    expect(whole).not.toHaveBeenCalled();
+    expect(calls).toHaveLength(1);
+    expect(calls[0].u).toEqual({ $set: { 'services.0.nodeId': 'node-1' } });
+    expect(calls[0].filter).toMatchObject({ _id: 'sow-1', 'services.0.serviceId': 'svc-a', 'services.0.nodeId': null });
+    expect(doc.services[0]).toEqual({ ...unlinked(), nodeId: 'node-1' });
+    expect(doc.services[1]).toEqual(gel);
+  });
+
+  it('leaves a SOW as the other writer left it when a line changed between the read and the write (F7)', async () => {
+    const { service, doc } = harness({ services: [unlinked()], pricing: { baseCost: 200 } });
+    // A job sync lands after the read: it rewrites the lines, already carrying ids.
+    const synced = [{ ...pcr(9), cost: 450 }];
+    const read = (service as any).sowModel.findById;
+    (service as any).sowModel.findById = (id: string): any => {
+      const result = read(id);
+      return {
+        exec: async (): Promise<any> => {
+          const seen = JSON.parse(JSON.stringify(await result.exec()));
+          doc.services = synced;
+          return seen;
+        }
+      };
+    };
+    expect(await service.linkServiceNodeIds('sow-1', [{ serviceId: 'svc-a', nodeId: 'node-1' }])).toBe(false);
+    expect(doc.services).toBe(synced);
+    expect(doc.services[0].cost).toBe(450);
+  });
+
+  it('leaves a line alone when the sync reordered the lines, so index 0 now holds another service (F7)', async () => {
+    const gel = { ...pcr(1), serviceId: 'svc-b', _id: 'svc-b', name: 'Gel' };
+    delete gel.nodeId;
+    const { service, doc } = harness({ services: [unlinked(), { ...gel }], pricing: {} });
+    const read = (service as any).sowModel.findById;
+    (service as any).sowModel.findById = (id: string): any => ({
+      exec: async (): Promise<any> => {
+        const seen = JSON.parse(JSON.stringify(await read(id).exec()));
+        doc.services = [{ ...gel }, unlinked()];
+        return seen;
+      }
+    });
+    expect(await service.linkServiceNodeIds('sow-1', [{ serviceId: 'svc-a', nodeId: 'node-1' }])).toBe(false);
+    expect(doc.services.map((l: any) => l.nodeId)).toEqual([undefined, undefined]);
   });
 });

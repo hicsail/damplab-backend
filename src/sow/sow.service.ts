@@ -469,7 +469,8 @@ export class SOWService {
 
   /**
    * A1. Writes the step ids `linkLineNodeIds` can give the stored lines, and
-   * only that. Returns whether it wrote. The write is safe because it adds a
+   * only that, one `services.<i>.nodeId` at a time under a filter that the lines
+   * are still as read. Returns whether it wrote. The write is safe because it adds a
    * key that neither fingerprint reads and changes no figure; `updatedAt` is
    * left alone, since a link is not an edit.
    */
@@ -480,8 +481,21 @@ export class SOWService {
     const before = (sow.services ?? []) as any[];
     const linked = linkLineNodeIds(before, steps);
     if (linked.every((line, i) => line === before[i])) return false;
-    await this.sowModel.findByIdAndUpdate(sowId, { $set: { services: linked } }).exec();
-    return true;
+    // Sets only `services.<i>.nodeId` for the lines the link changed, and only while each
+    // is still the line that was read (same service) and still has no id. A job sync that
+    // lands between the read and this write has already written its own ids, so a miss
+    // writes nothing and is not retried.
+    const $set: Record<string, string> = {};
+    const filter: Record<string, unknown> = { _id: sowId };
+    linked.forEach((line, i) => {
+      if (line === before[i]) return;
+      const field = before[i].serviceId != null ? 'serviceId' : '_id';
+      filter[`services.${i}.${field}`] = before[i][field];
+      filter[`services.${i}.nodeId`] = null;
+      $set[`services.${i}.nodeId`] = String(line.nodeId);
+    });
+    const written = await this.sowModel.findOneAndUpdate(filter, { $set }).exec();
+    return written != null;
   }
 
   /**
