@@ -788,7 +788,8 @@ export class SowVersionService {
     // `deriveInputs` below reads them back off the SOW. That is what makes a
     // plain Save the way a document catches up with a changed job. Line prices
     // are written after that sync so they apply to the lines it produced.
-    const hasBillingEdits = input.inputs.adjustments !== undefined || lineOverrides !== undefined;
+    // Omitted and null alike mean "not sent, keep the stored list", for adjustments and line prices both.
+    const hasBillingEdits = input.inputs.adjustments != null || lineOverrides !== undefined;
     // Captured before the write so a lost pointer CAS below can put the billing
     // core back. Deleting the staged version row alone is not enough: the SOW's
     // figures would have moved with no version recording them, which the gate
@@ -816,7 +817,7 @@ export class SowVersionService {
     if (hasBillingEdits) {
       await this.sowService.applyDocumentBilling(sowId, {
         adjustments:
-          input.inputs.adjustments === undefined
+          input.inputs.adjustments == null
             ? undefined
             : (input.inputs.adjustments.map((a) => ({
                 type: a.type,

@@ -104,11 +104,13 @@ export class SowInputsInput {
   @Field(() => [SowVersionServiceInput], { nullable: true, defaultValue: [] })
   services?: SowVersionServiceInput[];
 
-  @Field(() => [SowVersionAdjustmentInput], { nullable: true, defaultValue: [] })
+  // No defaultValue: an omitted (or null) list must stay undefined so the stored adjustments
+  // are kept. A default of [] would clear every adjustment on a save that leaves it out.
+  @Field(() => [SowVersionAdjustmentInput], { nullable: true, description: 'Adjustments. Omitted or null keeps the stored list; [] clears it.' })
   adjustments?: SowVersionAdjustmentInput[];
 
-  // No defaultValue, unlike `adjustments`: an omitted list must stay undefined so the
-  // stored overrides are kept. A default of [] would wipe every override.
+  // No defaultValue either, for the same reason: an omitted list must stay undefined so the
+  // stored overrides are kept.
   @Field(() => [SowLineOverrideInput], { nullable: true, description: 'Per-SOW unit prices, one per job step. Omitted keeps the stored list; [] clears it.' })
   lineOverrides?: SowLineOverrideInput[];
 
