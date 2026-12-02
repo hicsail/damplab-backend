@@ -9,6 +9,7 @@ import { SOW_FIELD_CATALOG, fieldAllowsInitials, findFieldDefinition } from './s
 import { SOWService } from './sow.service';
 import { splitContractedLines, sumLineCosts } from '../pricing/service-pricing.util';
 import { assertSowContractWritable } from './sow-access';
+import { LineOverride, applyLineOverrides, assertNoEquipmentOverrides, normalizeLineOverrides } from './line-overrides';
 import { SaveSowVersionInput } from './dto/save-sow-version.input';
 import { SignSowInput } from './dto/sign-sow.input';
 import { User } from '../auth/user.interface';
@@ -146,6 +147,8 @@ export class SowVersionService {
     const durationDays = SowVersionService.parseDurationDays(timeline.duration);
     const periods: SowPeriod[] = timeline.startDate ? [{ startDate: new Date(timeline.startDate), durationDays, label: undefined }] : [];
 
+    const lineOverrides: LineOverride[] = (sow.pricing?.lineOverrides ?? []).map((o) => ({ nodeId: String(o.nodeId), unitCost: Number(o.unitCost) }));
+
     return {
       projectManager: sow.resources?.projectManager ?? '',
       projectLead: sow.resources?.projectLead ?? '',
@@ -153,7 +156,8 @@ export class SowVersionService {
       sowTitle: sow.sowTitle ?? '',
       scopeOfWork: sow.scopeOfWork ?? [],
       deliverables: sow.deliverables ?? [],
-      services: SowVersionService.toServiceLines(sow.services),
+      services: SowVersionService.toServiceLines(applyLineOverrides(sow.services ?? [], lineOverrides)),
+      lineOverrides,
       adjustments: (sow.pricing?.adjustments ?? [])
         .filter((a) => a.type !== SOWAdjustmentType.SPECIAL_TERM)
         .map((a) => ({
@@ -195,7 +199,9 @@ export class SowVersionService {
     // would silently zero the fee schedule, so fall back to job truth.
     const canCarry = previous != null && (previous.services ?? []).length > 0;
     const source = refresh || !canCarry ? live : (previous as SowVersionInputs);
-    const services = source.services ?? [];
+    // Line prices are document-owned and always current, like the adjustments
+    // read from `live` below, so they apply to whichever lines were chosen.
+    const services = applyLineOverrides(source.services ?? [], live.lineOverrides ?? []);
     const { contracted, equipment } = splitContractedLines(services);
     const baseCost = sumLineCosts(contracted);
     const estimatedEquipmentCost = sumLineCosts(equipment);
@@ -661,7 +667,11 @@ export class SowVersionService {
     // `liveServices`, already showed the current price. Cancelling a SOW and
     // recalculating was the visible case: the rows moved, the text did not.
     const refreshing = inputs.refreshFeeSchedule === true;
-    const live: SowVersionInputs = refreshing ? { ...stored, services: SowVersionService.toServiceLines(await this.sowService.liveServiceLines(sow)) } : stored;
+    // A draft list previews before it is saved; an omitted one is the stored list.
+    const draftOverrides = inputs.lineOverrides == null ? stored.lineOverrides : normalizeLineOverrides(inputs.lineOverrides);
+    const live: SowVersionInputs = refreshing
+      ? { ...stored, services: SowVersionService.toServiceLines(await this.sowService.liveServiceLines(sow)), lineOverrides: draftOverrides }
+      : { ...stored, lineOverrides: draftOverrides };
 
     const merged: SowVersionInputs = {
       ...stored,
@@ -748,40 +758,35 @@ export class SowVersionService {
     // Before any write below: a refused save must not leave billing edits behind.
     SowVersionService.assertPeriodsValid(input.inputs.periods ?? []);
 
-    // Adjustments first: the fee schedule text is generated from the billing
-    // core, so they have to be written before the document is composed or the
-    // saved text would describe the previous totals.
+    // Checked before any write: a refused save must not leave billing edits
+    // behind. Omitted (null) keeps the stored list; [] clears it.
+    const lineOverrides = input.inputs.lineOverrides == null ? undefined : normalizeLineOverrides(input.inputs.lineOverrides);
+    const refreshesFeeSchedule = input.refreshFeeSchedule === true;
+    if (lineOverrides?.length) {
+      // A Recalculate can bring in lines the stored core lacks, so check those too (D3).
+      const linesForCheck = [...(baseSow.services ?? []), ...(refreshesFeeSchedule ? await this.sowService.liveServiceLines(baseSow) : [])];
+      assertNoEquipmentOverrides(lineOverrides, linesForCheck);
+    }
+
+    // Adjustments and line prices are document-owned: written to the billing
+    // core before the document is composed, because the fee schedule text is
+    // generated from it and would otherwise describe the previous totals.
     //
-    // Service lines are not sent — they come from the job spec via the workflow
-    // sync, and `deriveInputs` below reads them back off the SOW. That is what
-    // makes a plain Save the way a document catches up with a changed job.
-    const hasBillingEdits = input.inputs.adjustments !== undefined;
+    // Service lines still come from the job spec via the workflow sync, and
+    // `deriveInputs` below reads them back off the SOW. That is what makes a
+    // plain Save the way a document catches up with a changed job. Line prices
+    // are written after that sync so they apply to the lines it produced.
+    const hasBillingEdits = input.inputs.adjustments !== undefined || lineOverrides !== undefined;
     // Captured before the write so a lost pointer CAS below can put the billing
     // core back. Deleting the staged version row alone is not enough: the SOW's
     // figures would have moved with no version recording them, which the gate
     // then reads as a permanently stale document.
     //
-    // A Fee Schedule refresh moves the core too — it re-syncs service lines from
-    // the catalog below — so the capture covers both writes, and `services` as
-    // well as `pricing`. Before that sync existed nothing in this method touched
-    // `services`, which is why the capture used to be pricing-only.
-    const refreshesFeeSchedule = input.refreshFeeSchedule === true;
+    // The rollback must cover `services` whenever the sync or a price list
+    // moves them, not only `pricing`.
     const baseSowSnapshot = hasBillingEdits || refreshesFeeSchedule ? baseSow.toObject?.() ?? baseSow : undefined;
     const pricingBeforeBillingEdits = baseSowSnapshot?.pricing;
-    const servicesBeforeBillingEdits = refreshesFeeSchedule ? baseSowSnapshot?.services : undefined;
-    if (hasBillingEdits) {
-      await this.sowService.applyDocumentBilling(sowId, {
-        adjustments: (input.inputs.adjustments ?? []).map((a) => ({
-          type: a.type,
-          description: a.description,
-          amount: a.amount,
-          unitAmount: a.unitAmount,
-          multiplier: a.multiplier,
-          category: a.category,
-          reason: a.reason
-        })) as any
-      });
-    }
+    const servicesBeforeBillingEdits = refreshesFeeSchedule || lineOverrides !== undefined ? baseSowSnapshot?.services : undefined;
 
     // A refresh means "adopt the current figures", so the billing core has to be
     // brought up to date before they are read back. The sync reprices every line
@@ -791,6 +796,24 @@ export class SowVersionService {
     // the `liveServices` resolver and then not saved.
     if (refreshesFeeSchedule) {
       await this.sowService.syncServicesFromJobWorkflows(String(baseSow.jobId));
+    }
+
+    if (hasBillingEdits) {
+      await this.sowService.applyDocumentBilling(sowId, {
+        adjustments:
+          input.inputs.adjustments === undefined
+            ? undefined
+            : (input.inputs.adjustments.map((a) => ({
+                type: a.type,
+                description: a.description,
+                amount: a.amount,
+                unitAmount: a.unitAmount,
+                multiplier: a.multiplier,
+                category: a.category,
+                reason: a.reason
+              })) as any),
+        lineOverrides
+      });
     }
 
     const fresh = await this.requireSow(sowId);

@@ -88,6 +88,25 @@ describe('deriveInputs', () => {
   });
 });
 
+describe('line prices in the derived inputs', () => {
+  const pcr = { _id: 's1', serviceId: 's1', nodeId: 'node-1', name: 'PCR', description: '', cost: 200, unitCost: 50, multiplier: 4, category: 'c' };
+
+  it('reads the list off the SOW and prices the lines from it, idempotently over a core that already carries it', () => {
+    const list = [{ nodeId: 'node-1', unitCost: 40 }];
+    const fresh = SowVersionService.deriveInputs(sow({ services: [pcr], pricing: { baseCost: 160, adjustments: [], totalCost: 160, lineOverrides: list } } as any));
+    expect(fresh.lineOverrides).toEqual(list);
+    expect(fresh.services[0]).toMatchObject({ nodeId: 'node-1', unitCost: 40, cost: 160, catalogUnitCost: 50, catalogCost: 200 });
+    const applied = SowVersionService.deriveInputs(
+      sow({ services: [{ ...pcr, unitCost: 40, cost: 160, catalogUnitCost: 50, catalogCost: 200 }], pricing: { baseCost: 160, adjustments: [], totalCost: 160, lineOverrides: list } } as any)
+    );
+    expect(applied.services).toEqual(fresh.services);
+  });
+
+  it('reads a SOW written before line prices existed as an empty list', () => {
+    expect(SowVersionService.deriveInputs(sow()).lineOverrides).toEqual([]);
+  });
+});
+
 describe('billingFingerprint', () => {
   const base = SowVersionService.deriveInputs(sow(), { customerCategory: 'EXTERNAL_CUSTOMER_ACADEMIC' });
 
@@ -205,8 +224,8 @@ describe('version number encoding', () => {
  * those sections "Edited" for a change nobody made.
  */
 describe('previewCalculatedValues — prose blocks', () => {
-  function harness(storedFields: Array<{ key: string; calculatedValue: string }>, blocks: Record<string, string>): SowVersionService {
-    const stored = sow();
+  function harness(storedFields: Array<{ key: string; calculatedValue: string }>, blocks: Record<string, string>, storedOverrides: Partial<SOW> = {}): SowVersionService {
+    const stored = sow(storedOverrides);
     (stored as any)._id = 'sow-1';
     (stored as any).currentVersionNumber = 1;
 
@@ -280,6 +299,16 @@ describe('previewCalculatedValues — prose blocks', () => {
     const rows = await service.previewCalculatedValues('sow-1', { refreshFeeSchedule: true });
 
     expect(valueFor(rows, 'feeSchedule')).toContain('$1,000.00');
+    expect(valueFor(rows, 'feeSchedule')).not.toContain('$350.00');
+  });
+
+  it('previews the Fee Schedule at a draft line price before it is saved', async () => {
+    const service = harness([], {}, {
+      services: [{ _id: 's1', serviceId: 's1', nodeId: 'node-1', name: 'NGS', description: 'seq', cost: 350, unitCost: 350, multiplier: 1, category: 'molecular-biology' }]
+    } as any);
+    const rows = await service.previewCalculatedValues('sow-1', { lineOverrides: [{ nodeId: 'node-1', unitCost: 300 }] });
+    expect(valueFor(rows, 'feeSchedule')).toContain('- NGS — $300.00');
+    expect(valueFor(rows, 'feeSchedule')).toContain('Total: $300.00');
     expect(valueFor(rows, 'feeSchedule')).not.toContain('$350.00');
   });
 
@@ -379,6 +408,19 @@ describe('feeScheduleInputs', () => {
     expect(out.services).toEqual(live.services);
     expect(out.customerCategory).toBe('EXTERNAL_CUSTOMER_MARKET');
     expect(out.baseCost).toBe(420);
+  });
+
+  it('prices carried-forward lines at the document’s current list, before the totals', () => {
+    const prev = { ...previous, services: [{ ...previous.services[0], nodeId: 'node-1' }] };
+    const out = SowVersionService.feeScheduleInputs({ ...live, lineOverrides: [{ nodeId: 'node-1', unitCost: 4 }] }, prev, false);
+    expect(out.services[0]).toMatchObject({ unitCost: 4, cost: 280, catalogUnitCost: 5, catalogCost: 350 });
+    expect(out.baseCost).toBe(280);
+    expect(out.totalCost).toBe(280);
+  });
+
+  it('keeps the list through a Recalculate, at the job’s current multiplier (8)', () => {
+    const liveWithId = { ...live, services: [{ serviceId: 's1', nodeId: 'node-1', name: 'PCR', cost: 480, unitCost: 6, multiplier: 80 }], lineOverrides: [{ nodeId: 'node-1', unitCost: 4 }] };
+    expect(SowVersionService.feeScheduleInputs(liveWithId, previous, true).services[0]).toMatchObject({ unitCost: 4, cost: 320 });
   });
 
   it('takes the job figures for a first version, which has nothing to carry', () => {

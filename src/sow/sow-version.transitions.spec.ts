@@ -7,6 +7,8 @@ import { JobState } from '../job/job.model';
 import { ActivityEventType } from '../activity/activity-event.model';
 import { User } from '../auth/user.interface';
 import { JobVersionAuthorRole } from '../job-version/job-version.model';
+import { applyLineOverrides, overridesOnLines } from './line-overrides';
+import { splitContractedLines, sumLineCosts } from '../pricing/service-pricing.util';
 
 /**
  * Exercises the version state machine against in-memory stand-ins for the two
@@ -307,6 +309,178 @@ const saveInput = (base: number, note = 'edited'): any => ({
     { key: 'engagementResources', value: 'PM – Project Manager\nPL – Project Lead', isEnabled: true }
   ],
   inputs: { projectManager: 'PM', projectLead: 'PL', periods: [], scopeOfWork: [], deliverables: [], services: [], adjustments: [] }
+});
+
+const PCR_LINE = {
+  serviceId: 'svc-a',
+  nodeId: 'node-1',
+  name: 'PCR',
+  description: '',
+  cost: 200,
+  unitCost: 50,
+  multiplier: 4,
+  category: 'molecular-biology',
+  pricingDetails: [{ label: 'Reads', quantity: 4, unitPrice: 50, total: 200 }]
+};
+const CONFOCAL_LINE = {
+  serviceId: 'svc-eq',
+  nodeId: 'node-eq',
+  name: 'Confocal',
+  description: 'Confocal — 10 hrs/wk x 2 wks (estimate; billed on actual hours)',
+  cost: 600,
+  unitCost: 30,
+  multiplier: 20,
+  category: 'equipment'
+};
+
+/** A SOW whose core and first version both hold a PCR line and an equipment line. */
+function overrideHarness(): ReturnType<typeof makeHarness> {
+  const h = makeHarness();
+  h.sow.services = [{ ...PCR_LINE }, { ...CONFOCAL_LINE }];
+  h.sow.pricing = { baseCost: 200, adjustments: [], totalCost: 200, estimatedEquipmentCost: 600 };
+  Object.assign(h.versions[0].inputs, { services: [{ ...PCR_LINE }, { ...CONFOCAL_LINE }], baseCost: 200, totalCost: 200, estimatedEquipmentCost: 600 });
+  return h;
+}
+
+/** Replaces the no-op billing stub with one that writes what SOWService.applyDocumentBilling writes. */
+function realisticBilling(h: ReturnType<typeof makeHarness>): jest.Mock {
+  const sowService = (h.service as any).sowService;
+  sowService.applyDocumentBilling = jest.fn(async (_id: string, changes: any): Promise<any> => {
+    const pricing = { ...h.sow.pricing };
+    if (changes.adjustments !== undefined) pricing.adjustments = changes.adjustments;
+    if (changes.lineOverrides !== undefined) {
+      pricing.lineOverrides = overridesOnLines(changes.lineOverrides, h.sow.services);
+      h.sow.services = applyLineOverrides(h.sow.services, pricing.lineOverrides);
+    }
+    const { contracted, equipment } = splitContractedLines(h.sow.services);
+    pricing.baseCost = sumLineCosts(contracted);
+    pricing.estimatedEquipmentCost = sumLineCosts(equipment);
+    pricing.totalCost = (pricing.adjustments ?? []).reduce((s: number, a: any) => s + (a.type === SOWAdjustmentType.DISCOUNT ? -a.amount : a.amount), pricing.baseCost);
+    h.sow.pricing = pricing;
+    return h.sow;
+  });
+  return sowService.applyDocumentBilling;
+}
+
+const withPrices = (base: number, lineOverrides: any[] | undefined, note = 'edited'): any => {
+  const input = saveInput(base, note);
+  input.inputs.lineOverrides = lineOverrides;
+  return input;
+};
+
+describe('saveVersion with line prices', () => {
+  it('stores the list on the new version and the SOW, with the catalog figures it replaced (5)', async () => {
+    const h = overrideHarness();
+    realisticBilling(h);
+    const v: any = await h.service.saveVersion(SOW_ID, withPrices(1, [{ nodeId: 'node-1', unitCost: 39.999 }]), staff);
+    expect(v.inputs.lineOverrides).toEqual([{ nodeId: 'node-1', unitCost: 40 }]);
+    expect(v.inputs.services[0]).toMatchObject({ nodeId: 'node-1', unitCost: 40, cost: 160, catalogUnitCost: 50, catalogCost: 200 });
+    expect(v.inputs).toMatchObject({ baseCost: 160, totalCost: 160 });
+    expect(h.sow.pricing.lineOverrides).toEqual([{ nodeId: 'node-1', unitCost: 40 }]);
+  });
+
+  it('leaves no out-of-date flag or contract blocker behind (6, 11)', async () => {
+    const h = overrideHarness();
+    realisticBilling(h);
+    await h.service.saveVersion(SOW_ID, withPrices(1, [{ nodeId: 'node-1', unitCost: 40 }]), staff);
+    expect(h.sow.documentStale).toBe(false);
+    const gate = await h.service.actionGate(SOW_ID);
+    expect(gate.sendBlockers).not.toContain(DocumentBlocker.DOCUMENT_STALE);
+    expect(gate.sendBlockers).not.toContain(DocumentBlocker.JOB_CHANGED_SINCE_ACCEPTANCE);
+  });
+
+  it.each([
+    ['a negative price', [{ nodeId: 'node-1', unitCost: -1 }]],
+    ['a price that is not a number', [{ nodeId: 'node-1', unitCost: Number.NaN }]],
+    [
+      'two prices for one step',
+      [
+        { nodeId: 'node-1', unitCost: 1 },
+        { nodeId: 'node-1', unitCost: 2 }
+      ]
+    ],
+    ['a price on an equipment-use line', [{ nodeId: 'node-eq', unitCost: 1 }]]
+  ])('refuses %s and writes nothing (15)', async (_label, lineOverrides) => {
+    const h = overrideHarness();
+    const billing = realisticBilling(h);
+    const before = h.versions.length;
+    await expect(h.service.saveVersion(SOW_ID, withPrices(1, lineOverrides), staff)).rejects.toThrow(BadRequestException);
+    expect(billing).not.toHaveBeenCalled();
+    expect(h.versions).toHaveLength(before);
+    expect(h.sow.currentVersionNumber).toBe(1);
+  });
+
+  it('leaves the stored list alone when the save omits it (an older browser bundle)', async () => {
+    const h = overrideHarness();
+    const billing = realisticBilling(h);
+    h.sow.pricing.lineOverrides = [{ nodeId: 'node-1', unitCost: 40 }];
+    h.sow.services = applyLineOverrides(h.sow.services, h.sow.pricing.lineOverrides);
+    const v: any = await h.service.saveVersion(SOW_ID, withPrices(1, undefined), staff);
+    expect(billing.mock.calls[0][1].lineOverrides).toBeUndefined();
+    expect(h.sow.pricing.lineOverrides).toEqual([{ nodeId: 'node-1', unitCost: 40 }]);
+    expect(v.inputs.lineOverrides).toEqual([{ nodeId: 'node-1', unitCost: 40 }]);
+  });
+
+  it('does not clear adjustments when only line prices are sent', async () => {
+    const h = overrideHarness();
+    const billing = realisticBilling(h);
+    const input = withPrices(1, [{ nodeId: 'node-1', unitCost: 40 }]);
+    delete input.inputs.adjustments;
+    await h.service.saveVersion(SOW_ID, input, staff);
+    expect(billing.mock.calls[0][1].adjustments).toBeUndefined();
+  });
+
+  it('syncs a Recalculate before writing the list, so a step new to the core can be priced', async () => {
+    const h = overrideHarness();
+    realisticBilling(h);
+    const sowService = (h.service as any).sowService;
+    const calls: string[] = [];
+    const billing = sowService.applyDocumentBilling;
+    sowService.applyDocumentBilling = async (...args: any[]): Promise<any> => {
+      calls.push('billing');
+      return billing(...args);
+    };
+    // The stored core predates node ids; the sync is what writes them.
+    h.sow.services = [{ ...PCR_LINE, nodeId: undefined }];
+    sowService.syncServicesFromJobWorkflows = async (): Promise<void> => {
+      calls.push('sync');
+      h.sow.services = [{ ...PCR_LINE }];
+    };
+    const v: any = await h.service.saveVersion(SOW_ID, { ...withPrices(1, [{ nodeId: 'node-1', unitCost: 40 }]), refreshFeeSchedule: true }, staff);
+    expect(calls).toEqual(['sync', 'billing']);
+    expect(v.inputs.services[0]).toMatchObject({ nodeId: 'node-1', unitCost: 40, cost: 160 });
+  });
+
+  it('puts the lines back as well as the pricing when a save that changed prices loses the pointer race', async () => {
+    const h = overrideHarness();
+    realisticBilling(h);
+    const servicesBefore = JSON.parse(JSON.stringify(h.sow.services));
+    const pricingBefore = { ...h.sow.pricing };
+    h.race.beforeSowCas = (): void => {
+      h.sow.currentVersionNumber += 10;
+    };
+    await expect(h.service.saveVersion(SOW_ID, withPrices(1, [{ nodeId: 'node-1', unitCost: 40 }]), staff)).rejects.toThrow(ConflictException);
+    expect(h.sow.services).toEqual(servicesBefore);
+    expect(h.sow.pricing).toEqual(pricingBefore);
+  });
+
+  it('carries the list unchanged through send, sign and countersign, and into a draft after Cancel (20)', async () => {
+    const h = overrideHarness();
+    realisticBilling(h);
+    const list = [{ nodeId: 'node-1', unitCost: 40 }];
+    await h.service.saveVersion(SOW_ID, withPrices(1, list), staff);
+    const sent: any = await h.service.sendToCustomer(SOW_ID, staff);
+    const signed: any = await h.service.sign(SOW_ID, { versionNumber: h.sow.activeVersionNumber, name: 'Jane', consentedGroups: fullConsent }, owner);
+    const final: any = await h.service.finalize(SOW_ID, 'Dr Staff', staff);
+    for (const v of [sent, signed, final]) expect(v.inputs.lineOverrides).toEqual(list);
+
+    const h2 = overrideHarness();
+    realisticBilling(h2);
+    await h2.service.saveVersion(SOW_ID, withPrices(1, list), staff);
+    await h2.service.cancel(SOW_ID, 'Paused', staff);
+    const redraft: any = await h2.service.saveVersion(SOW_ID, withPrices(h2.sow.currentVersionNumber, undefined), staff);
+    expect(redraft.inputs.lineOverrides).toEqual(list);
+  });
 });
 
 const fullConsent = [SowFieldKind.CALCULATED, SowFieldKind.PROSE, SowFieldKind.CUSTOM];
