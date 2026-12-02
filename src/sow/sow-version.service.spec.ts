@@ -228,7 +228,8 @@ describe('previewCalculatedValues — prose blocks', () => {
     storedFields: Array<{ key: string; calculatedValue: string }>,
     blocks: Record<string, string>,
     storedOverrides: Partial<SOW> = {},
-    jobSteps: Array<{ serviceId: string; nodeId: string }> = []
+    jobSteps: Array<{ serviceId: string; nodeId: string }> = [],
+    storedVersionInputs?: unknown
   ): SowVersionService {
     const stored = sow(storedOverrides);
     (stored as any)._id = 'sow-1';
@@ -236,7 +237,8 @@ describe('previewCalculatedValues — prose blocks', () => {
 
     const storedVersion = {
       versionNumber: 1,
-      fields: storedFields.map((f) => ({ ...f, value: f.calculatedValue, isOverridden: false, isEnabled: true }))
+      fields: storedFields.map((f) => ({ ...f, value: f.calculatedValue, isOverridden: false, isEnabled: true })),
+      ...(storedVersionInputs ? { inputs: storedVersionInputs } : {})
     };
     const versionModel: any = {
       findOne: () => ({
@@ -273,6 +275,17 @@ describe('previewCalculatedValues — prose blocks', () => {
     const rows = await service.previewCalculatedValues('sow-1', { lineOverrides: [{ nodeId: 'node-1', unitCost: 300 }] });
     expect(valueFor(rows, 'feeSchedule')).toContain('- NGS — $300.00');
     expect(valueFor(rows, 'feeSchedule')).toContain('Total: $300.00');
+  });
+
+  it('previews a draft price on the carried-forward lines of a version whose lines have no ids (A1, D9)', async () => {
+    // The Fee Schedule is carried from the current version, not the core, so the link has to reach those lines.
+    const core = { services: [{ _id: 's1', serviceId: 's1', name: 'NGS', description: 'seq', cost: 350, unitCost: 350, multiplier: 1, category: 'molecular-biology' }] } as any;
+    const carried = { services: [{ serviceId: 's1', name: 'NGS', description: 'seq', cost: 400, unitCost: 400, multiplier: 1, category: 'molecular-biology' }], adjustments: [] };
+    const service = harness([], {}, core, [{ serviceId: 's1', nodeId: 'node-1' }], carried);
+    const rows = await service.previewCalculatedValues('sow-1', { lineOverrides: [{ nodeId: 'node-1', unitCost: 300 }] });
+    expect(valueFor(rows, 'feeSchedule')).toContain('- NGS — $300.00');
+    expect(valueFor(rows, 'feeSchedule')).toContain('Total: $300.00');
+    expect(valueFor(rows, 'feeSchedule')).not.toContain('$400.00');
   });
 
   it('answers with the snapshot the SOW was generated from, not the edited block', async () => {
@@ -534,5 +547,10 @@ describe('node ids and fingerprints (19)', () => {
       { _id: 's1', serviceId: 's1', nodeId: 'n0', name: 'PCR', description: '', cost: 160, unitCost: 40, multiplier: 4, category: 'c', catalogUnitCost: 50, catalogCost: 200 }
     ] as any);
     expect(projected).toMatchObject({ nodeId: 'n0', catalogUnitCost: 50, catalogCost: 200 });
+  });
+
+  it('leaves nodeId and the catalog figures absent, not undefined, on a line that has none (F10)', () => {
+    const [projected] = SowVersionService.toServiceLines([{ _id: 's1', serviceId: 's1', name: 'PCR', description: '', cost: 200, unitCost: 50, multiplier: 4, category: 'c' }] as any);
+    for (const key of ['nodeId', 'catalogUnitCost', 'catalogCost']) expect(key in projected).toBe(false);
   });
 });

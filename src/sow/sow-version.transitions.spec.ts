@@ -523,6 +523,24 @@ describe('saveVersion with line prices', () => {
     expect(h.sow.pricing).toEqual(pricingBefore);
   });
 
+  it('puts the lines and pricing back when a Recalculate that also changed a price loses the pointer race (F10)', async () => {
+    const h = overrideHarness();
+    realisticBilling(h);
+    const sowService = (h.service as any).sowService;
+    sowService.syncServicesFromJobWorkflows = async (): Promise<void> => {
+      h.sow.services = [{ ...PCR_LINE, cost: 400, unitCost: 100 }];
+      h.sow.pricing = { ...h.sow.pricing, baseCost: 400, totalCost: 400 };
+    };
+    const servicesBefore = JSON.parse(JSON.stringify(h.sow.services));
+    const pricingBefore = JSON.parse(JSON.stringify(h.sow.pricing));
+    h.race.beforeSowCas = (): void => {
+      h.sow.currentVersionNumber += 10;
+    };
+    await expect(h.service.saveVersion(SOW_ID, { ...withPrices(1, [{ nodeId: 'node-1', unitCost: 40 }]), refreshFeeSchedule: true }, staff)).rejects.toThrow(ConflictException);
+    expect(h.sow.services).toEqual(servicesBefore);
+    expect(h.sow.pricing).toEqual(pricingBefore);
+  });
+
   it('carries the list unchanged through send, sign and countersign, and into a draft after Cancel (20)', async () => {
     const h = overrideHarness();
     realisticBilling(h);
@@ -2120,6 +2138,22 @@ describe('saveVersion links step ids without repricing (A1)', () => {
     expect(h.sow.documentStale).toBe(false);
     const gate = await h.service.actionGate(SOW_ID);
     expect(gate.sendBlockers).not.toContain(DocumentBlocker.DOCUMENT_STALE);
+  });
+
+  it.each([
+    ['sends no adjustments either', true],
+    ['resends its adjustments', false]
+  ])('keeps the ids a link-only save wrote when it loses the pointer race and %s (D9)', async (_label, omitAdjustments) => {
+    const h = legacyHarness();
+    realisticBilling(h);
+    h.race.beforeSowCas = (): void => {
+      h.sow.currentVersionNumber += 10;
+    };
+    const input = withPrices(1, undefined);
+    if (omitAdjustments) delete input.inputs.adjustments;
+    await expect(h.service.saveVersion(SOW_ID, input, staff)).rejects.toThrow(ConflictException);
+    expect(h.sow.services.map((l: any) => l.nodeId)).toEqual(['node-1', undefined]);
+    expect(h.sow.services[0]).toMatchObject({ unitCost: 50, cost: 200 });
   });
 
   it('prices a line it links in the same save, from the figures the SOW already had (5, A1 Reset rule)', async () => {

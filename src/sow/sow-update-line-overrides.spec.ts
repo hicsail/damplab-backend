@@ -83,6 +83,43 @@ describe('SOWService.update with line prices', () => {
   });
 });
 
+describe('SOWService.update and equipment-use lines (F10)', () => {
+  const equipment = {
+    _id: 'svc-eq',
+    serviceId: 'svc-eq',
+    nodeId: 'node-eq',
+    name: 'Confocal',
+    description: 'Confocal — 10 hrs/wk x 2 wks (estimate; billed on actual hours)',
+    unitCost: 30,
+    multiplier: 20,
+    cost: 600,
+    category: 'equipment'
+  };
+
+  it('never prices an equipment-use line from a stored override for its node', async () => {
+    const stored = [
+      { nodeId: 'node-eq', unitCost: 1 },
+      { nodeId: 'node-1', unitCost: 40 }
+    ];
+    const { service, doc } = harness({ services: [overridden, equipment], pricing: { baseCost: 160, adjustments: [], totalCost: 160, lineOverrides: stored } }, [pcr(4), { ...equipment }]);
+    await service.update('sow-1', syncInput);
+    expect(doc.services[1]).toEqual(equipment);
+    expect(doc.services[0]).toMatchObject({ unitCost: 40, cost: 160 });
+    expect(doc.pricing).toMatchObject({ baseCost: 160, estimatedEquipmentCost: 600 });
+  });
+});
+
+describe('SOWService.transformServices (F10)', () => {
+  it('carries the node id through, and adds no key when the input has none', async () => {
+    const dampLabServices: any = { findOne: async () => ({ _id: 'svc-a', isDeleted: false, price: 50 }) };
+    const service = new SOWService({} as any, dampLabServices, {} as any, {} as any, {} as any, {} as any);
+    const base = { id: 'svc-a', name: 'PCR', description: '', category: 'c', cost: 200, formData: [] };
+    const [linked, bare] = await (service as any).transformServices([{ ...base, nodeId: 'node-1' }, base]);
+    expect(linked.nodeId).toBe('node-1');
+    expect('nodeId' in bare).toBe(false);
+  });
+});
+
 describe('SOWService.liveServiceLines', () => {
   it('prices the job’s current lines with the saved list, so Recalculate keeps it (8)', async () => {
     const { service } = harness({ services: [overridden], pricing: { adjustments: [], lineOverrides: list } }, [pcr(5)]);

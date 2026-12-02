@@ -648,6 +648,20 @@ describe('Fee Schedule: a line priced on this SOW only (13)', () => {
     expect(v).not.toContain('$200.00');
   });
 
+  it('prints the bare total, with no breakdown rows, for an edited line at multiplier 1 (D1)', () => {
+    const v = text({ serviceId: 's1', name: 'PCR', description: '', cost: 40, unitCost: 40, multiplier: 1, catalogUnitCost: 50, catalogCost: 50, pricingDetails: details });
+    expect(v).toContain('- PCR — $40.00');
+    expect(v).not.toContain('x 1');
+    expect(v).not.toContain('Reads');
+    expect(v).not.toContain('$50.00');
+  });
+
+  it('treats a line carrying only a catalog total as edited, and prints no breakdown (F9)', () => {
+    const v = text({ serviceId: 's1', name: 'Quote', description: '', cost: 60, multiplier: 1, catalogCost: 75, pricingDetails: details });
+    expect(v).toContain('- Quote — $60.00');
+    expect(v).not.toContain('Reads');
+  });
+
   it('itemises the line again once the price is reset (7)', () => {
     const v = text({ serviceId: 's1', name: 'PCR', description: '', cost: 200, unitCost: 50, multiplier: 4, pricingDetails: details });
     expect(v).toContain('    - Reads — 4 x $50.00 = $200.00');
