@@ -66,11 +66,11 @@ import { extractSequenceRecords } from './sequence-file.util';
 import { columnSlugs, fileRecordSliceName, multiValueSliceName, screeningSliceName, tableCellSliceName } from './job-screening-name.util';
 
 /**
- * Submission and resubmission start a screen in the background when this is true. It is off:
- * staff's "Run screening" / "Rerun screening" is what starts screening, and the only trigger
- * that also runs the customer leg. Customers never see screening, so nothing on the client page pairs with it.
+ * Submission and resubmission start a screen in the background when this is true. It is on.
+ * Customers never see screening, so nothing on the client page pairs with it. A screen never
+ * posts a customer: KYC is separate and never automatic.
  */
-export const AUTO_SCREENING_ENABLED = false;
+export const AUTO_SCREENING_ENABLED = true;
 
 export interface ScreenJobOptions {
   trigger?: ScreeningRunTrigger;
@@ -88,9 +88,10 @@ export interface ScreenJobOptions {
  * Aclid that produced no verdict; `both` runs them independently and rolls the
  * two verdicts into one Homology row; `securedna` keeps the Homology row
  * SecureDNA's alone but still creates an Aclid screen when Aclid is keyed,
- * because the customer leg and the customer's verification both hang off a screen.
+ * because the customer's verification hangs off a screen.
  *
- * While AUTO_SCREENING_ENABLED is off, staff's rerun starts screening. Screening is never
+ * Screening starts on submission (`screenJobInBackground`) and with staff's **Screen**. KYC, Aclid's
+ * per-customer check, is separate and never automatic. Screening is never
  * awaited by a customer-facing caller — a slow or unreachable provider must not be able to
  * hold up a customer's checkout. That is the whole reason the job carries an IN_PROGRESS state.
  */
@@ -181,14 +182,22 @@ export class JobScreeningService {
    */
   async acceptanceScreening(job: Job): Promise<JobAcceptanceScreening> {
     try {
-      if (!isAcceptanceGatedState(job.state)) return decideAcceptanceScreening({ jobState: job.state, newestRun: null, currentFingerprints: { legacy: '', answers: '' } });
+      if (!isAcceptanceGatedState(job.state)) {
+        return decideAcceptanceScreening({ jobState: job.state, newestRun: null, currentFingerprints: { legacy: '', answers: '' }, kycState: JobKycState.NONE });
+      }
       const newestRun = await this.screeningRuns.findNewestForJob(String(job._id));
       const currentFingerprints = await this.screeningFingerprints(job);
-      return decideAcceptanceScreening({ jobState: job.state, newestRun, currentFingerprints });
+      const { state: kycState } = await this.effectiveKyc(job);
+      return decideAcceptanceScreening({ jobState: job.state, newestRun, currentFingerprints, kycState });
     } catch (error) {
       // Fails closed: a check that cannot be made must not read as a pass.
       this.logger.error(`Could not check acceptance screening for job ${String(job?._id)}: ${messageOf(error)}`);
-      return { state: JobAcceptanceScreeningState.NOT_PASSED, message: ACCEPTANCE_MESSAGES.CHECK_FAILED };
+      return {
+        state: JobAcceptanceScreeningState.NOT_PASSED,
+        message: ACCEPTANCE_MESSAGES.CHECK_FAILED,
+        screenState: JobAcceptanceScreeningState.NOT_PASSED,
+        screenMessage: ACCEPTANCE_MESSAGES.CHECK_FAILED
+      };
     }
   }
 
@@ -428,7 +437,7 @@ export class JobScreeningService {
       collection = await this.collectScreeningTargets(job);
     } catch (error) {
       const recorded = await this.unavailable(jobId, 0, `Could not read the job's sequences: ${messageOf(error)}`);
-      await this.finishRun(job, jobId, runId, options, null, { status: recorded.status, detail: recorded.detail ?? null, unscreenedNotes: [recorded.detail ?? ''], sequenceCount: 0 });
+      await this.closeRun(runId, { status: recorded.status, detail: recorded.detail ?? null, unscreenedNotes: [recorded.detail ?? ''], sequenceCount: 0 });
       return recorded;
     }
     const { targets } = collection;
@@ -462,7 +471,7 @@ export class JobScreeningService {
         sequenceCount: 0,
         detail: 'No screenable DNA sequences on this job'
       });
-      await this.finishRun(job, jobId, runId, options, null, {
+      await this.closeRun(runId, {
         status: recorded.status,
         detail: runDetail(recorded.detail, collection),
         aclid: aclidRun,
@@ -473,7 +482,7 @@ export class JobScreeningService {
     }
     if (targets.length > MAX_SECUREDNA_SEQUENCE_BATCH) {
       const recorded = await this.unavailable(jobId, targets.length, `Too many sequences for one batch (max ${MAX_SECUREDNA_SEQUENCE_BATCH})`);
-      await this.finishRun(job, jobId, runId, options, null, {
+      await this.closeRun(runId, {
         status: recorded.status,
         detail: runDetail(recorded.detail, collection),
         unscreenedNotes: collection.notes,
@@ -535,7 +544,7 @@ export class JobScreeningService {
       sequenceCount: secureDna?.sequenceCount ?? aclidLeg?.sequenceCount ?? targets.length,
       detail: details.length ? details.join('; ') : null
     });
-    await this.finishRun(job, jobId, runId, options, aclid?.run.screenId ?? null, {
+    await this.closeRun(runId, {
       status: recorded.status,
       detail: runDetail(recorded.detail, collection),
       unscreenedNotes: collection.notes,
@@ -914,37 +923,6 @@ export class JobScreeningService {
     }
   }
 
-  /**
-   * Close a run. On a staff rerun the customer leg runs first, so the run completes only once it
-   * has settled; a customer-triggered screen never posts a customer and stores no leg.
-   */
-  private async finishRun(job: Job, jobId: string, runId: string | null, options: ScreenJobOptions, screenId: string | null, patch: ScreeningRunPatch): Promise<void> {
-    const customer = options.trigger === ScreeningRunTrigger.RERUN ? await this.runCustomerLeg(job, jobId, screenId) : null;
-    await this.closeRun(runId, { ...patch, customer });
-  }
-
-  /** Post the customer to Aclid against this run's screen and keep the job's `customerStatus` in step. */
-  private async runCustomerLeg(job: Job, jobId: string, screenId: string | null): Promise<ScreeningRunCustomerLeg> {
-    const leg = screenId ? await this.screenCustomer(job, screenId) : customerLeg(CustomerScreeningStatus.NOT_RUN);
-    await this.jobService.setAclidCustomerStatus(jobId, jobCustomerStatusFromLeg(leg.status));
-    return leg;
-  }
-
-  /** Never throws: every failure becomes a leg status. */
-  private async screenCustomer(job: Job, screenId: string): Promise<ScreeningRunCustomerLeg> {
-    let requesterId: string | null = null;
-    try {
-      const { name, company, email } = screeningCustomerDetails(job);
-      requesterId = (await this.aclidService.createCustomer({ name, company, email, screenId })).requesterId;
-      return customerLegFromRecord(await this.aclidService.pollCustomer(requesterId));
-    } catch (error) {
-      if (error instanceof AclidCustomerPendingError) return { ...customerLegFromRecord(error.customer), status: CustomerScreeningStatus.IN_PROGRESS };
-      if (error instanceof AclidFeatureNotEnabledError) return customerLeg(CustomerScreeningStatus.NOT_AVAILABLE, { requesterId, detail: CUSTOMER_NOT_ENABLED_DETAIL });
-      this.logger.error(`Aclid customer screening failed for job ${String(job._id)}: ${messageOf(error)}`);
-      return customerLeg(CustomerScreeningStatus.UNAVAILABLE, { requesterId, detail: messageOf(error) });
-    }
-  }
-
   private closeRun(runId: string | null, patch: ScreeningRunPatch): Promise<void> {
     return this.updateRun(runId, { ...patch, completedAt: new Date() });
   }
@@ -973,15 +951,15 @@ export class JobScreeningService {
     return screening;
   }
 
-  /** `customerStatus` is stored, not resolved, so the UI reads one field. */
+  /**
+   * `customerStatus` is stored, not resolved, so the UI reads one field. Screening never changes it:
+   * the job's stored value is carried, and a job with no Aclid row yet gets the placeholder.
+   */
   private async recordAclid(jobId: string, screening: Omit<AclidScreening, 'customerStatus'>, options: { rerun?: boolean } = {}): Promise<void> {
+    const customerStatus = (await this.jobService.findById(jobId))?.aclidScreening?.customerStatus ?? HomologyScreeningStatus.UNAVAILABLE;
     await this.jobService.setAclidScreening(
       jobId,
-      {
-        ...screening,
-        // Until the customer leg writes it (a staff rerun only).
-        customerStatus: HomologyScreeningStatus.UNAVAILABLE
-      },
+      { ...screening, customerStatus },
       // Only a staff rerun says so: it left no screen, so the job must not keep pointing at the old one.
       options.rerun ? { rerun: true } : undefined
     );

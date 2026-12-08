@@ -14,9 +14,9 @@ import { HomologyScreeningStatus } from './job.model';
  * which is `jobs:view-all` only.
  */
 export enum ScreeningRunTrigger {
-  /** Screening on submission (when AUTO_SCREENING_ENABLED is on), and the KYC path's on-demand screen. */
+  /** Screening on submission, and the KYC path's on-demand screen. */
   SUBMISSION = 'SUBMISSION',
-  /** Staff's "Rerun screening". */
+  /** Staff's "Screen". */
   RERUN = 'RERUN'
 }
 registerEnumType(ScreeningRunTrigger, { name: 'ScreeningRunTrigger' });
@@ -254,6 +254,12 @@ export class JobAcceptanceScreening {
 
   @Field(() => String, { nullable: true })
   message?: string | null;
+
+  @Field(() => JobAcceptanceScreeningState, { description: 'The Screen half alone' })
+  screenState: JobAcceptanceScreeningState;
+
+  @Field(() => String, { nullable: true })
+  screenMessage?: string | null;
 }
 
 @ObjectType({ description: 'Whether screened values changed since the newest completed screen' })

@@ -1,8 +1,8 @@
 # Biosecurity screening: setup
 
-What a server needs before the job page's Biosecurity card can screen anything. Screening runs from
-staff's **Run screening** button, which reads **Rerun screening** once the job has a run (automatic screening on submission is paused:
-`AUTO_SCREENING_ENABLED = false` in `src/job/job-screening.service.ts`).
+What a server needs before the job page's Biosecurity card can screen anything. Every job is screened
+automatically when it is submitted or resubmitted. Staff press **Screen** to screen it again at any time after submission, and **KYC** to run
+Aclid's customer check, which never runs on its own.
 
 ## What gets screened
 
@@ -29,7 +29,7 @@ Values that do not look like DNA are skipped and counted on the run.
 
 **Deploy:** ACLID_API_KEY is no longer read. Before deploying, each box's .env must set its named key (ACLID_TEST_API_KEY on staging, ACLID_PROD_API_KEY on prod); confirm with sudo docker compose logs damplab-backend | grep "Aclid:".
 
-With neither set, Aclid is skipped (not failed), homology runs on SecureDNA only, and the Customer card reads *Not run*. The first non-empty one is chosen by `resolveAclidApiKey` in `src/aclid/aclid.service.ts`. On boot the backend logs `Aclid: key from <VARIABLE>` or `Aclid: not configured`, never the key.
+With neither set, Aclid is skipped (not failed), homology runs on SecureDNA only, and the KYC card reads *Not run* once KYC is pressed. The first non-empty one is chosen by `resolveAclidApiKey` in `src/aclid/aclid.service.ts`. On boot the backend logs `Aclid: key from <VARIABLE>` or `Aclid: not configured`, never the key.
 
 Screening a **Table** or a **File Upload** reads the customer's uploaded file from S3, so it also needs the
 parameter-file bucket that uploads use: `AWS_REGION`, `WORKFLOW_PARAMETER_FILES_BUCKET` (falls back
@@ -49,26 +49,20 @@ documentation describes.
 
 ## Accepting a job
 
-Staff cannot accept a job until the newest screening run for it has completed, its homology is
-cleared, its customer screening is Passed, Not available or Not run, and nothing screened has
-changed since. A job with nothing to screen still needs one run: press **Run screening** once, and
-a completed run with zero sequences clears it. A changed flagged value, a replaced table file, a replaced sequence file, a
-newly flagged parameter with a value, or changed customer details means **Rerun screening**.
-Customer screening In progress or Needs review: resolve it at Aclid and press **Refresh results**.
+A job in Submitted or Changes requested can be accepted only when its newest Screen is complete, unchanged, has no unscreened values and passed (or found nothing to screen), **and** its customer's KYC is current: Passed within the last 12 months, with the name, institute and email unchanged. KYC belongs to the customer, matched on the job owner's email, so one KYC covers every job of theirs. An Administrator can override either half.
+
+A changed flagged value, a replaced table file, a replaced sequence file or a newly flagged parameter with a value means **Screen** again. Changed customer details mean **KYC** again.
 A flagged table or sequence file that could not be read blocks, even when other sequences passed.
 Any Administrator can tick **Override screening and accept anyway** in the Review modal
 to accept regardless of screening; the job's history and activity then read *Accepted with
 screening override* and name who did it (the customer's comment says *Accepted*). Jobs already accepted or later are not re-checked and screening stays
 optional for them.
 
-## Customer screening and the sanctions feature
+**At deploy:** every job awaiting acceptance needs **KYC** pressed once (or the override), even if its old run's customer leg passed. Old runs' customer legs are not converted.
 
-A rerun posts `POST /v2/customers` with name (`clientDisplayName`, then `username`, then email),
-company (`institute`), email and `screen_id`. Today Aclid answers HTTP 403 with
-`Feature "sanctions" is not enabled for your organization`, which shows as *Not available* and does
-not block. When Aclid enables `sanctions`, nothing in Canvas changes for the leg to run, and a real
-fail or needs-review starts blocking. Collect the address and country first: they are not sent yet
-(decided 2026-11-01).
+## KYC (customer screening)
+
+**KYC** posts `POST /v2/customers` with the job's name, institute and email (and `screen_id` when the job has an Aclid screen) and writes one `kyc_checks` row. *Not available* (Aclid's sanctions feature switched off) no longer clears acceptance: an Administrator overrides instead.
 
 ## Permission: `jobs:view-all`
 
@@ -84,7 +78,4 @@ per-account switch: a `showBiosecurity` attribute left on a Keycloak user is ign
    Aclid's verdict. A 401/403 means the key is wrong; a connection error means the URL is.
 2. For SecureDNA: start the synthclient and `curl -s -X POST "$SECUREDNA_API_URL/v1/screen"` should
    answer (not refuse the connection).
-3. In the app: flag a Text parameter, put a sequence of 30+ bp on a job, open the job as staff and
-   press **Run screening**. The card's history dropdown gains a run; open it to see each
-   sequence, Aclid's findings and materials, and SecureDNA's hits. The Customer card reads
-   *Not available* on today's account, and Accept is then enabled in the Review modal.
+3. In the app: flag a Text parameter, put a sequence of 30+ bp on a job, and submit it as a customer. Open the job as staff and wait for its screen, then press **KYC**. With Aclid unconfigured the KYC card reads *Not run* and Accept is refused with the KYC message.

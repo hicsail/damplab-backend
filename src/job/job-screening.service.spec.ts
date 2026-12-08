@@ -63,7 +63,6 @@ function harness(
   screenInline: jest.Mock;
   files: any;
   screeningRuns: any;
-  setAclidCustomerStatus: jest.Mock;
   createCustomer: jest.Mock;
   pollCustomer: jest.Mock;
   getCustomer: jest.Mock;
@@ -76,8 +75,7 @@ function harness(
   const setHomologyScreening = overrides.setHomologyScreening ?? jest.fn(async () => job);
   const setAclidScreening = overrides.setAclidScreening ?? jest.fn(async () => job);
   const appendScreeningBatchId = overrides.appendScreeningBatchId ?? jest.fn(async () => job);
-  const setAclidCustomerStatus = jest.fn(async () => undefined);
-  const jobService: any = { findById: jest.fn(async () => job), setHomologyScreening, setAclidScreening, appendScreeningBatchId, setAclidCustomerStatus };
+  const jobService: any = { findById: jest.fn(async () => job), setHomologyScreening, setAclidScreening, appendScreeningBatchId };
 
   const workflowService: any = {
     findByIds: jest.fn(async () => [{ _id: WORKFLOW_ID, nodes: nodes.map((n) => ({ _id: n.id })) }])
@@ -141,7 +139,6 @@ function harness(
     screenInline,
     files,
     screeningRuns,
-    setAclidCustomerStatus,
     createCustomer,
     pollCustomer,
     getCustomer,
@@ -390,7 +387,7 @@ describe('screenJob homology mode', () => {
     expect(aclid.screenId).toBe('scr_1');
     expect(aclid.homologyStatus).toBe(HomologyScreeningStatus.PASSED);
     expect(aclid.sequenceCount).toBe(1);
-    // customerStatus comes from the customer leg, not from KYC (Approach 8).
+    // Screening never changes customerStatus; a job with no Aclid row gets the placeholder (behaviour 2).
     expect(aclid.customerStatus).toBe(HomologyScreeningStatus.UNAVAILABLE);
   });
 
@@ -499,7 +496,7 @@ describe('screenJob homology mode', () => {
     expect(aclid.homologyStatus).toBe(HomologyScreeningStatus.IN_PROGRESS);
     expect(aclid.completedAt).toBeNull();
     expect(aclid.detail).toBe('Aclid screen still running');
-    // customerStatus comes from the customer leg, not from KYC (Approach 8).
+    // Screening never changes customerStatus; a job with no Aclid row gets the placeholder (behaviour 2).
     expect(aclid.customerStatus).toBe(HomologyScreeningStatus.UNAVAILABLE);
 
     // No verdict yet, so the backup still runs and the Homology row settles.
@@ -947,7 +944,9 @@ describe('screening runs (biosecurity-update behaviour 6)', () => {
     expect(closing(screeningRuns).aclid).toMatchObject({ homologyStatus: 'IN_PROGRESS', detail: expect.stringContaining('could not be read') });
     expect(lastCall(setAclidScreening)).toMatchObject({ homologyStatus: HomologyScreeningStatus.IN_PROGRESS });
     const finished = { ...(closing(screeningRuns) as any), completedAt: new Date(), fingerprint: 'fp' };
-    expect(decideAcceptanceScreening({ jobState: JobState.SUBMITTED, newestRun: finished, currentFingerprints: { legacy: 'fp', answers: 'fp' } } as any).state).not.toBe('CLEAR');
+    expect(decideAcceptanceScreening({ jobState: JobState.SUBMITTED, newestRun: finished, currentFingerprints: { legacy: 'fp', answers: 'fp' }, kycState: JobKycState.CURRENT } as any).state).not.toBe(
+      'CLEAR'
+    );
     if (mode === 'aclid') expect(screenSequences).not.toHaveBeenCalled();
     else expect(screenSequences).toHaveBeenCalled();
   });
@@ -1318,7 +1317,7 @@ describe('screeningFingerprint', () => {
   });
 });
 
-describe('customer leg (aclid-customer-screening)', () => {
+describe('Screen without a customer (biosecurity-evaluate-and-tweak behaviours 2, 4)', () => {
   const gibson = [{ id: 'n1', serviceName: GIBSON_ASSEMBLY_SERVICE_NAME, formData: [{ id: 'insert', value: DNA_A }] }];
   const rerun = { trigger: ScreeningRunTrigger.RERUN, triggeredBy: 'Staff' };
   const originalMode = process.env.BIOSECURITY_HOMOLOGY_MODE;
@@ -1334,149 +1333,24 @@ describe('customer leg (aclid-customer-screening)', () => {
   /** The patch of the last `update` call. */
   const closed = (screeningRuns: any): any => screeningRuns.update.mock.calls[screeningRuns.update.mock.calls.length - 1][1];
 
-  it('AUTO_SCREENING_ENABLED is off: screenJobInBackground creates no run', async () => {
-    const { service, screeningRuns } = harness(gibson);
+  it('AUTO_SCREENING_ENABLED is on: screenJobInBackground opens one SUBMISSION run with nobody named (behaviour 4)', async () => {
+    const { service, screeningRuns } = harness(gibson, { screenSequences: jest.fn(async () => granted) });
     service.screenJobInBackground('job-1', 'user-1');
-    await new Promise((resolve) => setImmediate(resolve));
-    expect(AUTO_SCREENING_ENABLED).toBe(false);
-    expect(screeningRuns.create).not.toHaveBeenCalled();
+    for (let i = 0; i < 20 && screeningRuns.create.mock.calls.length === 0; i++) await new Promise((resolve) => setImmediate(resolve));
+    expect(AUTO_SCREENING_ENABLED).toBe(true);
+    expect(screeningRuns.create).toHaveBeenCalledTimes(1);
+    expect(screeningRuns.create.mock.calls[0][0]).toMatchObject({ trigger: 'SUBMISSION', triggeredBy: null });
   });
 
-  it("a rerun posts the customer with the run's screen id, after homology", async () => {
-    const order: string[] = [];
-    const screenInline = jest.fn(async () => {
-      order.push('screenInline');
-      return aclidScreen();
-    });
-    const h = harness(gibson, { aclidConfigured: true, screenInline, ...withPerson });
-    h.createCustomer.mockImplementation(async () => {
-      order.push('createCustomer');
-      return { requesterId: 'req_1', status: 'queued' };
-    });
-
-    await h.service.screenJob('job-1', 'user-1', rerun);
-
-    expect(h.createCustomer).toHaveBeenCalledWith({ name: 'Ada', company: 'BU', email: 'a@bu.edu', screenId: 'scr_1' });
-    expect(h.pollCustomer).toHaveBeenCalledWith('req_1');
-    expect(order).toEqual(['screenInline', 'createCustomer']);
-    expect(closed(h.screeningRuns).customer).toMatchObject({ status: 'PASSED', requesterId: 'req_1' });
-  });
-
-  it('runs the leg even when homology failed', async () => {
-    const screenInline = jest.fn(async () => aclidScreen({ regulatoryStatus: 'controlled' }));
-    const h = harness(gibson, { aclidConfigured: true, screenInline, ...withPerson });
-    await h.service.screenJob('job-1', 'user-1', rerun);
-    expect(h.createCustomer).toHaveBeenCalled();
-    expect(closed(h.screeningRuns).status).toBe('FAILED');
-  });
-
-  it("a still-running screen's id is used", async () => {
-    const screenInline = jest.fn(async () => {
-      throw new AclidScreenPendingError(aclidScreen({ id: 'scr_pending', status: 'running' }) as any, 'still running');
-    });
-    const h = harness(gibson, { aclidConfigured: true, screenInline, screenSequences: jest.fn(async () => granted), ...withPerson });
-    await h.service.screenJob('job-1', 'user-1', rerun);
-    expect(h.createCustomer).toHaveBeenCalledWith(expect.objectContaining({ screenId: 'scr_pending' }));
-  });
-
-  const notRun = { status: 'NOT_RUN', requesterId: null, verdict: null, decisionStatus: null, checks: null, counts: null, raw: null, detail: null };
-
-  it('no screen id: NOT_RUN and no customer call', async () => {
-    const screenInline = jest.fn(async () => {
-      throw new Error('boom');
-    });
-    const h = harness(gibson, { aclidConfigured: true, screenInline, screenSequences: jest.fn(async () => granted), ...withPerson });
+  it("a staff Screen posts no customer, stores no customer leg, and leaves the job's customerStatus as it was (behaviour 2)", async () => {
+    const job = { ...withPerson.job, aclidScreening: { screenId: 'scr_0', customerStatus: HomologyScreeningStatus.PASSED } } as unknown as Partial<Job>;
+    const h = harness(gibson, { aclidConfigured: true, screenInline: passingScreen(), job });
     await h.service.screenJob('job-1', 'user-1', rerun);
     expect(h.createCustomer).not.toHaveBeenCalled();
-    expect(closed(h.screeningRuns).customer).toEqual(notRun);
-  });
-
-  it('Aclid not configured: NOT_RUN', async () => {
-    const h = harness(gibson, { aclidConfigured: false, screenSequences: jest.fn(async () => granted), ...withPerson });
-    await h.service.screenJob('job-1', 'user-1', rerun);
-    expect(h.createCustomer).not.toHaveBeenCalled();
-    expect(closed(h.screeningRuns).customer).toEqual(notRun);
-  });
-
-  it('zero sequences: NOT_RUN on a rerun', async () => {
-    const h = harness([{ id: 'n1', serviceName: GIBSON_ASSEMBLY_SERVICE_NAME, formData: [{ id: 'insert', value: 'TBD later' }] }], {
-      aclidConfigured: true,
-      screenInline: passingScreen(),
-      ...withPerson
-    });
-    await h.service.screenJob('job-1', 'user-1', rerun);
-    const patch = closed(h.screeningRuns);
-    expect(patch.customer.status).toBe('NOT_RUN');
-    expect(patch.status).toBe('UNAVAILABLE');
-    expect(patch.sequenceCount).toBe(0);
-  });
-
-  it('feature not enabled gives NOT_AVAILABLE (behaviour 3)', async () => {
-    const h = harness(gibson, { aclidConfigured: true, screenInline: passingScreen(), ...withPerson });
-    h.createCustomer.mockRejectedValue(new AclidFeatureNotEnabledError('Feature "sanctions" is not enabled for your organization'));
-    await h.service.screenJob('job-1', 'user-1', rerun);
-    expect(closed(h.screeningRuns).customer).toMatchObject({ status: 'NOT_AVAILABLE', detail: 'Customer screening is not enabled for this Aclid account' });
     expect(h.pollCustomer).not.toHaveBeenCalled();
-  });
-
-  it('not enabled on the read also gives NOT_AVAILABLE, keeping the id', async () => {
-    const h = harness(gibson, { aclidConfigured: true, screenInline: passingScreen(), ...withPerson });
-    h.pollCustomer.mockRejectedValue(new AclidFeatureNotEnabledError('Feature "sanctions" is not enabled for your organization'));
-    await h.service.screenJob('job-1', 'user-1', rerun);
-    expect(closed(h.screeningRuns).customer).toMatchObject({ status: 'NOT_AVAILABLE', requesterId: 'req_1' });
-  });
-
-  it('any other error gives UNAVAILABLE with the reason, keeping the id', async () => {
-    const h = harness(gibson, { aclidConfigured: true, screenInline: passingScreen(), ...withPerson });
-    h.pollCustomer.mockRejectedValue(new Error('boom'));
-    await h.service.screenJob('job-1', 'user-1', rerun);
-    expect(closed(h.screeningRuns).customer).toMatchObject({ status: 'UNAVAILABLE', detail: 'boom', requesterId: 'req_1' });
-  });
-
-  it('a post failure gives UNAVAILABLE with no id', async () => {
-    const h = harness(gibson, { aclidConfigured: true, screenInline: passingScreen(), ...withPerson });
-    h.createCustomer.mockRejectedValue(new Error('boom'));
-    await h.service.screenJob('job-1', 'user-1', rerun);
-    expect(closed(h.screeningRuns).customer).toMatchObject({ status: 'UNAVAILABLE', detail: 'boom', requesterId: null });
-  });
-
-  it('out of budget records IN_PROGRESS and keeps the id (behaviour 5)', async () => {
-    const h = harness(gibson, { aclidConfigured: true, screenInline: passingScreen(), ...withPerson });
-    h.pollCustomer.mockRejectedValue(new AclidCustomerPendingError(customerRecord({ status: CustomerScreeningStatus.IN_PROGRESS, verdict: 'needs_review' }) as any));
-    await h.service.screenJob('job-1', 'user-1', rerun);
-    expect(closed(h.screeningRuns).customer).toMatchObject({ status: 'IN_PROGRESS', requesterId: 'req_1', verdict: 'needs_review' });
-  });
-
-  it('a customer-triggered screen never posts a customer', async () => {
-    const h = harness(gibson, { aclidConfigured: true, screenInline: passingScreen(), ...withPerson });
-    await h.service.screenJob('job-1', 'sub');
-    expect(h.createCustomer).not.toHaveBeenCalled();
-    expect(closed(h.screeningRuns).customer ?? null).toBeNull();
-    expect(h.setAclidCustomerStatus).not.toHaveBeenCalled();
-  });
-
-  it('the run completes after the customer leg', async () => {
-    const order: string[] = [];
-    const h = harness(gibson, { aclidConfigured: true, screenInline: passingScreen(), ...withPerson });
-    h.pollCustomer.mockImplementation(async () => {
-      order.push('pollCustomer');
-      return customerRecord();
-    });
-    h.screeningRuns.update.mockImplementation(async (_id: string, patch: any) => {
-      order.push(patch.completedAt ? 'closed' : 'update');
-    });
-    await h.service.screenJob('job-1', 'user-1', rerun);
-    expect(order).toContain('pollCustomer');
-    expect(order.indexOf('pollCustomer')).toBeLessThan(order.indexOf('closed'));
-    expect(order.filter((o) => o === 'closed')).toHaveLength(1);
-    expect(order[order.length - 1]).toBe('closed');
-  });
-
-  it("writes the job's customerStatus from the leg", async () => {
-    const h = harness(gibson, { aclidConfigured: true, screenInline: passingScreen(), ...withPerson });
-    h.pollCustomer.mockResolvedValue(customerRecord({ status: CustomerScreeningStatus.NEEDS_REVIEW, verdict: 'needs_review' }));
-    await h.service.screenJob('job-1', 'user-1', rerun);
-    expect(h.setAclidCustomerStatus).toHaveBeenCalledWith('job-1', 'IN_PROGRESS');
+    expect(h.kycChecks.create).not.toHaveBeenCalled();
+    expect(closed(h.screeningRuns)).not.toHaveProperty('customer');
+    expect(lastCall(h.setAclidScreening).customerStatus).toBe(HomologyScreeningStatus.PASSED);
   });
 
   it('stores the fingerprint when the run opens', async () => {
@@ -1564,7 +1438,7 @@ describe('customer leg (aclid-customer-screening)', () => {
 
 describe('acceptanceScreening', () => {
   const nodes = (value: string): Array<{ id: string; serviceName: string; formData: unknown }> => [{ id: 'n1', serviceName: GIBSON_ASSEMBLY_SERVICE_NAME, formData: [{ id: 'insert', value }] }];
-  const jobIn = (state: JobState): Partial<Job> => ({ _id: 'job-1', workflows: [WORKFLOW_ID], state } as unknown as Partial<Job>);
+  const jobIn = (state: JobState): Partial<Job> => ({ _id: 'job-1', workflows: [WORKFLOW_ID], state, email: 'a@bu.edu' } as unknown as Partial<Job>);
   const runFor = (fingerprint: string): any => ({
     status: HomologyScreeningStatus.PASSED,
     completedAt: new Date(),
@@ -1572,17 +1446,37 @@ describe('acceptanceScreening', () => {
     fingerprint,
     fingerprintVersion: 2,
     unscreenedNotes: [],
-    customer: { status: CustomerScreeningStatus.NOT_AVAILABLE },
     aclid: { homologyStatus: HomologyScreeningStatus.PASSED }
+  });
+  const currentKyc = (job: any): any => ({
+    create: jest.fn(),
+    update: jest.fn(),
+    findNewestForEmail: jest.fn(async () => ({
+      _id: 'kyc-1',
+      jobId: 'job-1',
+      status: 'PASSED',
+      startedAt: new Date(),
+      completedAt: new Date(),
+      detailsFingerprint: kycDetailsFingerprint(screeningCustomerDetails(job))
+    }))
   });
   const withNewest = (screeningRuns: any, run: unknown): any => ({ ...screeningRuns, findNewestForJob: jest.fn(async () => run) });
 
   it('reads the newest run and the current fingerprint', async () => {
     const probe = harness(nodes(DNA_A), { job: jobIn(JobState.SUBMITTED) });
     const fingerprint = await probe.service.screeningFingerprint(probe.job!);
-    const h = harness(nodes(DNA_A), { job: jobIn(JobState.SUBMITTED), screeningRuns: withNewest(probe.screeningRuns, runFor(fingerprint)) });
+    const h = harness(nodes(DNA_A), {
+      job: jobIn(JobState.SUBMITTED),
+      kycChecks: currentKyc(jobIn(JobState.SUBMITTED)),
+      screeningRuns: withNewest(probe.screeningRuns, runFor(fingerprint))
+    });
 
-    await expect(h.service.acceptanceScreening(h.job!)).resolves.toEqual({ state: JobAcceptanceScreeningState.CLEAR, message: null });
+    await expect(h.service.acceptanceScreening(h.job!)).resolves.toEqual({
+      state: JobAcceptanceScreeningState.CLEAR,
+      message: null,
+      screenState: JobAcceptanceScreeningState.CLEAR,
+      screenMessage: null
+    });
     expect(h.screeningRuns.findNewestForJob).toHaveBeenCalledWith('job-1');
   });
 
@@ -1590,12 +1484,18 @@ describe('acceptanceScreening', () => {
     const h = harness(nodes(DNA_A), { job: jobIn(JobState.ACCEPTED) });
     await expect(h.service.acceptanceScreening(h.job!)).resolves.toMatchObject({ state: JobAcceptanceScreeningState.NOT_REQUIRED });
     expect(h.screeningRuns.findNewestForJob).not.toHaveBeenCalled();
+    expect(h.kycChecks.findNewestForEmail).not.toHaveBeenCalled();
   });
 
   it('fails closed when the check cannot be made', async () => {
     const screeningRuns = { findNewestForJob: jest.fn(async () => Promise.reject(new Error('db down'))) };
     const h = harness(nodes(DNA_A), { job: jobIn(JobState.SUBMITTED), screeningRuns });
-    await expect(h.service.acceptanceScreening(h.job!)).resolves.toEqual({ state: JobAcceptanceScreeningState.NOT_PASSED, message: ACCEPTANCE_MESSAGES.CHECK_FAILED });
+    await expect(h.service.acceptanceScreening(h.job!)).resolves.toEqual({
+      state: JobAcceptanceScreeningState.NOT_PASSED,
+      message: ACCEPTANCE_MESSAGES.CHECK_FAILED,
+      screenState: JobAcceptanceScreeningState.NOT_PASSED,
+      screenMessage: ACCEPTANCE_MESSAGES.CHECK_FAILED
+    });
   });
 
   it('a value edited after the run reads STALE (behaviour 11, Review Focus 1)', async () => {
@@ -1603,14 +1503,51 @@ describe('acceptanceScreening', () => {
     const fingerprint = await before.service.screeningFingerprint(before.job!);
     const edited = harness(nodes(DNA_B), { job: jobIn(JobState.SUBMITTED), screeningRuns: withNewest(before.screeningRuns, runFor(fingerprint)) });
 
-    await expect(edited.service.acceptanceScreening(edited.job!)).resolves.toEqual({ state: JobAcceptanceScreeningState.STALE, message: ACCEPTANCE_MESSAGES.STALE });
+    await expect(edited.service.acceptanceScreening(edited.job!)).resolves.toEqual({
+      state: JobAcceptanceScreeningState.STALE,
+      message: ACCEPTANCE_MESSAGES.STALE,
+      screenState: JobAcceptanceScreeningState.STALE,
+      screenMessage: ACCEPTANCE_MESSAGES.STALE
+    });
   });
 
   it('a run from before this change is compared with the legacy fingerprint (behaviour 6)', async () => {
     const probe = harness(nodes(DNA_A), { job: jobIn(JobState.SUBMITTED) });
     const { legacy } = await probe.service.screeningFingerprints(probe.job!);
-    const h = harness(nodes(DNA_A), { job: jobIn(JobState.SUBMITTED), screeningRuns: withNewest(probe.screeningRuns, { ...runFor(legacy), fingerprintVersion: undefined }) });
+    const h = harness(nodes(DNA_A), {
+      job: jobIn(JobState.SUBMITTED),
+      kycChecks: currentKyc(jobIn(JobState.SUBMITTED)),
+      screeningRuns: withNewest(probe.screeningRuns, { ...runFor(legacy), fingerprintVersion: undefined })
+    });
     await expect(h.service.acceptanceScreening(h.job!)).resolves.toMatchObject({ state: JobAcceptanceScreeningState.CLEAR });
+  });
+
+  it('a cleared Screen with no KYC is blocked by the KYC half (behaviour 15)', async () => {
+    const probe = harness(nodes(DNA_A), { job: jobIn(JobState.SUBMITTED) });
+    const fingerprint = await probe.service.screeningFingerprint(probe.job!);
+    const h = harness(nodes(DNA_A), { job: jobIn(JobState.SUBMITTED), screeningRuns: withNewest(probe.screeningRuns, runFor(fingerprint)) });
+    await expect(h.service.acceptanceScreening(h.job!)).resolves.toEqual({
+      state: JobAcceptanceScreeningState.NOT_PASSED,
+      message: KYC_MESSAGES.NONE,
+      screenState: JobAcceptanceScreeningState.CLEAR,
+      screenMessage: null
+    });
+  });
+
+  it('fails closed when the KYC read fails', async () => {
+    const kycChecks = { findNewestForEmail: jest.fn(async () => Promise.reject(new Error('db down'))) };
+    const probe = harness(nodes(DNA_A), { job: jobIn(JobState.SUBMITTED) });
+    const fingerprint = await probe.service.screeningFingerprint(probe.job!);
+    const h = harness(nodes(DNA_A), { job: jobIn(JobState.SUBMITTED), kycChecks, screeningRuns: withNewest(probe.screeningRuns, runFor(fingerprint)) });
+    await expect(h.service.acceptanceScreening(h.job!)).resolves.toMatchObject({ state: JobAcceptanceScreeningState.NOT_PASSED, message: ACCEPTANCE_MESSAGES.CHECK_FAILED });
+  });
+
+  it('never posts a customer: a gated read and a Screen touch no Aclid customer endpoint', async () => {
+    const h = harness(nodes(DNA_A), { job: jobIn(JobState.SUBMITTED), aclidConfigured: true, screenInline: jest.fn(async () => aclidScreen()) });
+    await h.service.acceptanceScreening(h.job!);
+    await h.service.screenJob('job-1', 'user-1', { trigger: ScreeningRunTrigger.RERUN, triggeredBy: 'Staff' });
+    expect(h.createCustomer).not.toHaveBeenCalled();
+    expect(h.kycChecks.create).not.toHaveBeenCalled();
   });
 });
 

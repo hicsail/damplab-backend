@@ -1,6 +1,6 @@
 import { Injectable, Logger, Inject, forwardRef, NotFoundException, BadRequestException } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
-import { AclidScreening, CustomerActionRequired, HomologyScreening, HomologyScreeningStatus, Job, JobAttachment, JobDocument, JobState, CustomerCategory } from './job.model';
+import { AclidScreening, CustomerActionRequired, HomologyScreening, Job, JobAttachment, JobDocument, JobState, CustomerCategory } from './job.model';
 import { Model } from 'mongoose';
 import mongoose from 'mongoose';
 import { CreateJobFull } from './job.dto';
@@ -243,7 +243,7 @@ export class JobService {
    * A write without one — an Aclid error, or a non-rerun run with nothing eligible to screen — is merged
    * instead, keeping the screen id and the KYC fields the customer earned. The exception is a
    * staff rerun (`options.rerun`) with nothing to screen: it leaves no screen, and the record
-   * is replaced. Staff "Run screening" is a normal rail action, and a
+   * is replaced. Staff "Screen" is a normal rail action, and a
    * transient Aclid failure during it must not unlearn a completed
    * verification: the screen still exists, and without its id the customer
    * cannot reach it again.
@@ -253,15 +253,6 @@ export class JobService {
     // pointing at an older screen the newest run knows nothing about.
     const next = aclidScreening.screenId || options.rerun ? aclidScreening : await this.mergeAclidScreening(jobId, aclidScreening);
     return this.jobModel.findOneAndUpdate({ _id: jobId }, { $set: { aclidScreening: next } }, { new: true }).exec();
-  }
-
-  /**
-   * Set only `aclidScreening.customerStatus`. The filter keeps it off a job with no Aclid row:
-   * `$set` on a dotted path there would create a partial object missing the non-null
-   * `homologyStatus`, `startedAt` and `sequenceCount`.
-   */
-  async setAclidCustomerStatus(jobId: string, status: HomologyScreeningStatus): Promise<void> {
-    await this.jobModel.updateOne({ _id: jobId, aclidScreening: { $ne: null } }, { $set: { 'aclidScreening.customerStatus': status } }).exec();
   }
 
   private async mergeAclidScreening(jobId: string, incoming: AclidScreening): Promise<AclidScreening> {

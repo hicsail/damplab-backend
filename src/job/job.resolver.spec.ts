@@ -304,6 +304,20 @@ describe('JobResolver.rerunJobHomologyScreening', () => {
     await expect(resolver.rerunJobHomologyScreening('missing', staff)).rejects.toBeInstanceOf(NotFoundException);
     expect(screenJob).not.toHaveBeenCalled();
   });
+
+  it('refuses a job in CREATING without screening it (behaviour 3)', async () => {
+    const findById = jest.fn(async () => ({ _id: 'job-1', name: 'Job', state: JobState.CREATING }));
+    const { resolver, screenJob } = screeningHarness({ findById });
+    await expect(resolver.rerunJobHomologyScreening('job-1', staff)).rejects.toThrow(new BadRequestException('Submit the job before screening it.'));
+    expect(screenJob).not.toHaveBeenCalled();
+  });
+
+  it('screens a job in any later state, closed included (behaviour 3)', async () => {
+    const job = { _id: 'job-1', name: 'Job', state: JobState.CLOSED };
+    const { resolver, screenJob } = screeningHarness({ findById: jest.fn(async () => job) });
+    await resolver.rerunJobHomologyScreening('job-1', staff);
+    expect(screenJob).toHaveBeenCalledTimes(1);
+  });
 });
 
 /**
@@ -463,13 +477,14 @@ describe('JobResolver.startJobCustomerVerification', () => {
     expect(createVerificationUrl).not.toHaveBeenCalled();
   });
 
-  it('does not open a screen from the server while automatic screening is off (M3)', async () => {
+  it('screens a job with no Aclid screen once before minting the link (behaviour 5)', async () => {
     const unscreened = screenedJob();
     delete unscreened.aclidScreening;
     const { resolver, screenJob, createVerificationUrl } = kycHarness(unscreened);
 
     await expect(resolver.startJobCustomerVerification('job-1', owner)).rejects.toThrow(new BadRequestException('No Aclid screen on this job'));
-    expect(screenJob).not.toHaveBeenCalled();
+    expect(screenJob).toHaveBeenCalledTimes(1);
+    expect(screenJob.mock.calls[0][0]).toBe('job-1');
     expect(createVerificationUrl).not.toHaveBeenCalled();
   });
 

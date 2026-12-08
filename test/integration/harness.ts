@@ -19,7 +19,7 @@ import { DampLabService } from '../../src/services/models/damplab-service.model'
 import { SowTextPresetService } from '../../src/sow-preset/sow-text-preset.service';
 import { KeycloakService } from '../../src/keycloak/keycloak.service';
 import { JobScreeningService } from '../../src/job/job-screening.service';
-import { JobAcceptanceScreeningState } from '../../src/job/screening-run.model';
+import { JobAcceptanceScreening, JobAcceptanceScreeningState } from '../../src/job/screening-run.model';
 
 /**
  * A real NestJS app, a real Mongo, real GraphQL — the parts the unit specs fake.
@@ -145,6 +145,11 @@ export interface TestAppOptions {
    * screening run to accept a job. Only acceptance-screening.spec.ts turns this on.
    */
   realScreeningGate?: boolean;
+  /**
+   * Leave `screenJobInBackground` live. Off by default: with AUTO_SCREENING_ENABLED on, every
+   * createJob would start an unawaited screen whose writes race the next test's resetDb.
+   */
+  backgroundScreening?: boolean;
 }
 
 export async function startTestApp(options: TestAppOptions = {}): Promise<TestApp> {
@@ -168,10 +173,16 @@ export async function startTestApp(options: TestAppOptions = {}): Promise<TestAp
 
   const moduleFixture = await builder.compile();
 
+  const screening = moduleFixture.get(JobScreeningService, { strict: false });
   if (!options.realScreeningGate) {
-    const screening = moduleFixture.get(JobScreeningService, { strict: false });
-    screening.acceptanceScreening = async (): Promise<{ state: JobAcceptanceScreeningState; message: null }> => ({ state: JobAcceptanceScreeningState.CLEAR, message: null });
+    screening.acceptanceScreening = async (): Promise<JobAcceptanceScreening> => ({
+      state: JobAcceptanceScreeningState.CLEAR,
+      message: null,
+      screenState: JobAcceptanceScreeningState.CLEAR,
+      screenMessage: null
+    });
   }
+  if (!options.backgroundScreening) screening.screenJobInBackground = (): void => undefined;
 
   // Mirrors main.ts: bodyParser off, then an explicit 2mb json limit. The
   // default 100kb ceiling is small enough that a SOW payload can cross it, and

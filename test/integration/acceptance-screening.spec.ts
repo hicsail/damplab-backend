@@ -1,16 +1,18 @@
 import { getModelToken } from '@nestjs/mongoose';
 import mongoose from 'mongoose';
 import { ScreeningRun } from '../../src/job/screening-run.model';
+import { kycCustomerEmail, kycDetailsFingerprint } from '../../src/job/job-kyc.util';
+import { screeningCustomerDetails } from '../../src/job/screening-fingerprint.util';
 import { gql, gqlRaw, resetDb, seedService, startTestApp, stopTestApp, TestApp, workflowInput } from './harness';
 import * as F from './sow-flow';
 
 /**
- * The acceptance gate, end to end, with the real screening check (every other integration spec
- * has it cleared by the harness). Aclid and SecureDNA are unconfigured, so a rerun on the
- * fixtures, which flag nothing, completes with zero sequences and clears the job.
+ * The acceptance gate end to end: the real screening check and the real background screen
+ * (every other integration spec stubs both). setup-env.ts blanks every Aclid key, so a screen of
+ * the fixtures, which flag nothing, completes with zero sequences and clears the Screen half.
+ * A passed KYC is seeded straight into `kyc_checks`: a real one needs Aclid.
  *
- * Booting the real app is also what proves the Nest wiring: a bad import cycle between
- * JobReviewService and JobScreeningService fails here, not in the unit specs.
+ * Booting the real app also proves the Nest wiring (KycCheck, JobScreeningService, JobReviewService).
  */
 
 jest.setTimeout(60000);
@@ -20,7 +22,7 @@ describe('acceptance screening gate', () => {
   let serviceId: string;
 
   beforeAll(async () => {
-    ctx = await startTestApp({ realScreeningGate: true });
+    ctx = await startTestApp({ realScreeningGate: true, backgroundScreening: true });
   });
   afterAll(async () => {
     await stopTestApp(ctx);
@@ -30,84 +32,154 @@ describe('acceptance screening gate', () => {
     serviceId = await seedService(ctx);
   });
 
-  const gate = async (actor: 'staff' | 'customer', jobId: string): Promise<{ state: string; message: string | null }> => {
-    const data = await gql(ctx, actor, `query ($jobId: ID!) { jobAcceptanceScreening(jobId: $jobId) { state message } }`, { jobId });
-    return data.jobAcceptanceScreening;
+  const db = (): mongoose.mongo.Db => ctx.connection.db!;
+  const gate = async (jobId: string): Promise<any> =>
+    (await gql(ctx, 'staff', `query ($jobId: ID!) { jobAcceptanceScreening(jobId: $jobId) { state message screenState screenMessage } }`, { jobId })).jobAcceptanceScreening;
+  const kyc = async (jobId: string): Promise<any> => (await gql(ctx, 'staff', `query ($jobId: ID!) { jobKyc(jobId: $jobId) { state message fromJobId fromJobName } }`, { jobId })).jobKyc;
+  const runsOf = async (jobId: string): Promise<any[]> =>
+    (await gql(ctx, 'staff', `query ($jobId: ID!) { jobScreeningRuns(jobId: $jobId) { trigger triggeredBy completedAt sequenceCount fingerprintVersion customer { status } } }`, { jobId }))
+      .jobScreeningRuns;
+  /** The screen createJob starts in the background, awaited so none of its writes outlive the test. */
+  const waitForRun = async (jobId: string): Promise<void> => {
+    for (let i = 0; i < 100; i++) {
+      const runs = await runsOf(jobId);
+      if (runs.length > 0 && runs.every((r) => r.completedAt)) return;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    throw new Error(`No completed screening run for job ${jobId}`);
   };
-  const submit = async (): Promise<string> => (await F.createJob(ctx, 'customer', [workflowInput(serviceId)])).id;
-  const journalRows = async (): Promise<number> => (await ctx.connection.db!.collection('jobreviewoperations').countDocuments({})) as number;
+  const submit = async (name?: string): Promise<string> => {
+    const { id } = await F.createJob(ctx, 'customer', [workflowInput(serviceId)], name);
+    await waitForRun(id);
+    return id;
+  };
+  /** A passed KYC for this job's customer, shaped as runJobKyc writes one against a live Aclid. */
+  const passKyc = async (jobId: string): Promise<void> => {
+    const job = await db()
+      .collection('jobs')
+      .findOne({ _id: new mongoose.Types.ObjectId(jobId) });
+    const details = screeningCustomerDetails(job as any);
+    await db()
+      .collection('kyc_checks')
+      .insertOne({
+        jobId: new mongoose.Types.ObjectId(jobId),
+        customerEmail: kycCustomerEmail(job as any),
+        ...details,
+        detailsFingerprint: kycDetailsFingerprint(details),
+        screenId: null,
+        status: 'PASSED',
+        requesterId: 'req_seeded',
+        verdict: 'no_issues_found',
+        decisionStatus: null,
+        checks: null,
+        counts: null,
+        raw: null,
+        detail: null,
+        triggeredBy: 'Seeded',
+        startedAt: new Date(),
+        completedAt: new Date()
+      });
+  };
+  const journalRows = async (): Promise<number> => (await db().collection('jobreviewoperations').countDocuments({})) as number;
 
-  it("refuses ACCEPT on a job with no run, with the gate's message", async () => {
+  it('submission starts one background SUBMISSION screen with no customer leg (behaviours 2, 4, 6)', async () => {
     const jobId = await submit();
+    const runs = await runsOf(jobId);
+    expect(runs).toHaveLength(1);
+    expect(runs[0]).toMatchObject({ trigger: 'SUBMISSION', triggeredBy: null, sequenceCount: 0, fingerprintVersion: 2, customer: null });
+  });
 
-    const message = await F.reviewJobError(ctx, 'staff', jobId, 'ACCEPT', 'op-no-run');
-
-    expect(message).toContain('Run screening before accepting');
+  it('a screened job with no KYC is refused with the KYC message; the Screen half reads CLEAR (behaviours 15, 15a)', async () => {
+    const jobId = await submit();
+    expect(await gate(jobId)).toEqual({ state: 'NOT_PASSED', message: 'KYC has not been run for this customer. Run KYC before accepting this job.', screenState: 'CLEAR', screenMessage: null });
+    expect(await F.reviewJobError(ctx, 'staff', jobId, 'ACCEPT', 'op-no-kyc')).toContain('Run KYC before accepting');
     expect((await F.jobState(ctx, 'staff', jobId)).state).toBe('SUBMITTED');
     expect(await journalRows()).toBe(0);
   });
 
-  it('jobAcceptanceScreening answers NOT_RUN, then CLEAR after a run', async () => {
+  it('runJobKyc with Aclid unconfigured writes one NOT_RUN check and still blocks (behaviour 10)', async () => {
     const jobId = await submit();
-    expect(await gate('staff', jobId)).toMatchObject({ state: 'NOT_RUN' });
-
-    await F.screenJob(ctx, jobId);
-
-    expect(await gate('staff', jobId)).toEqual({ state: 'CLEAR', message: null });
+    const result = (await gql(ctx, 'staff', `mutation ($jobId: ID!) { runJobKyc(jobId: $jobId) { state check { status customerEmail detail } } }`, { jobId })).runJobKyc;
+    expect(result).toEqual({ state: 'NOT_PASSED', check: { status: 'NOT_RUN', customerEmail: 'client@bu.test', detail: 'Aclid is not configured' } });
+    expect(await db().collection('kyc_checks').countDocuments({})).toBe(1);
+    expect((await gate(jobId)).state).toBe('NOT_PASSED');
   });
 
-  it('a run with zero sequences and no Aclid key clears', async () => {
-    const jobId = await submit();
-    await F.screenJob(ctx, jobId);
-
-    const runs = await gql(ctx, 'staff', `query ($jobId: ID!) { jobScreeningRuns(jobId: $jobId) { sequenceCount customer { status } } }`, { jobId });
-    expect(runs.jobScreeningRuns[0]).toMatchObject({ sequenceCount: 0, customer: { status: 'NOT_RUN' } });
-
-    expect((await F.reviewJob(ctx, 'staff', jobId, 'ACCEPT', 'op-clear')).state).toBe('ACCEPTED');
+  it("a passed KYC from the customer's other job clears this one, and names that job (behaviour 11)", async () => {
+    const first = await submit('First order');
+    await passKyc(first);
+    const second = await submit('Second order');
+    expect(await kyc(second)).toEqual({ state: 'CURRENT', message: null, fromJobId: first, fromJobName: 'First order' });
+    expect(await gate(second)).toEqual({ state: 'CLEAR', message: null, screenState: 'CLEAR', screenMessage: null });
+    expect((await F.reviewJob(ctx, 'staff', second, 'ACCEPT', 'op-reuse')).state).toBe('ACCEPTED');
   });
 
-  it('customers cannot read jobAcceptanceScreening', async () => {
+  it('with no run the Screen half blocks first, with the Press Screen message, until staff press Screen', async () => {
     const jobId = await submit();
-    const body = await gqlRaw(ctx, 'customer', `query ($jobId: ID!) { jobAcceptanceScreening(jobId: $jobId) { state } }`, { jobId });
-    expect(body.errors?.[0]?.message).toMatch(/permission|role|forbidden/i);
+    await passKyc(jobId);
+    await ctx.app.get<mongoose.Model<any>>(getModelToken(ScreeningRun.name)).deleteMany({});
+    const message = 'This job has not been screened. Press Screen before accepting it.';
+    expect(await gate(jobId)).toEqual({ state: 'NOT_RUN', message, screenState: 'NOT_RUN', screenMessage: message });
+    expect(await F.reviewJobError(ctx, 'staff', jobId, 'ACCEPT', 'op-no-run')).toContain('Press Screen before accepting');
+    await F.screenJob(ctx, jobId);
+    expect((await gate(jobId)).state).toBe('CLEAR');
   });
 
-  it('a job already accepted reads NOT_REQUIRED, and re-accepting needs no new run', async () => {
+  it('jobScreeningFreshness reads unchanged after the submission screen (behaviour 7)', async () => {
     const jobId = await submit();
-    await F.screenJob(ctx, jobId);
+    const data = await gql(ctx, 'staff', `query ($jobId: ID!) { jobScreeningFreshness(jobId: $jobId) { changedSinceLastScreen lastScreenedAt } }`, { jobId });
+    expect(data.jobScreeningFreshness.changedSinceLastScreen).toBe(false);
+    expect(data.jobScreeningFreshness.lastScreenedAt).toEqual(expect.any(String));
+  });
+
+  it('customers can read none of it and cannot run KYC', async () => {
+    const jobId = await submit();
+    for (const query of [
+      `query ($jobId: ID!) { jobAcceptanceScreening(jobId: $jobId) { state } }`,
+      `query ($jobId: ID!) { jobKyc(jobId: $jobId) { state } }`,
+      `query ($jobId: ID!) { jobScreeningFreshness(jobId: $jobId) { changedSinceLastScreen } }`,
+      `mutation ($jobId: ID!) { runJobKyc(jobId: $jobId) { state } }`
+    ]) {
+      const body = await gqlRaw(ctx, 'customer', query, { jobId });
+      expect(body.errors?.[0]?.message).toMatch(/permission|role|forbidden/i);
+    }
+    expect(await db().collection('kyc_checks').countDocuments({})).toBe(0);
+  });
+
+  it('a job already accepted reads NOT_REQUIRED, and re-accepting needs neither half (behaviour 17)', async () => {
+    const jobId = await submit();
+    await passKyc(jobId);
     await F.reviewJob(ctx, 'staff', jobId, 'ACCEPT', 'op-first');
-    await ctx.connection.db!.collection('screeningruns').deleteMany({});
-
-    expect(await gate('staff', jobId)).toEqual({ state: 'NOT_REQUIRED', message: null });
+    await db().collection('screening_runs').deleteMany({});
+    await db().collection('kyc_checks').deleteMany({});
+    expect(await gate(jobId)).toEqual({ state: 'NOT_REQUIRED', message: null, screenState: 'NOT_REQUIRED', screenMessage: null });
     expect((await F.reviewJob(ctx, 'staff', jobId, 'ACCEPT', 'op-again')).state).toBe('ACCEPTED');
   });
 
-  it('withdrawing acceptance gates the next accept against the same rule', async () => {
+  it('withdrawing acceptance gates the next accept against both halves', async () => {
     const jobId = await submit();
-    await F.screenJob(ctx, jobId);
+    await passKyc(jobId);
     await F.reviewJob(ctx, 'staff', jobId, 'ACCEPT', 'op-w1');
-
     await gql(ctx, 'staff', `mutation ($input: WithdrawJobInput!) { withdrawJobAcceptance(input: $input) { id state } }`, { input: { operationId: 'op-wd', jobId, reason: 'Needs another look' } });
     expect((await F.jobState(ctx, 'staff', jobId)).state).toBe('SUBMITTED');
-    expect(await gate('staff', jobId)).toEqual({ state: 'CLEAR', message: null });
-
-    const runs = ctx.app.get<mongoose.Model<any>>(getModelToken(ScreeningRun.name));
-    await runs.deleteMany({ jobId });
-    expect(await gate('staff', jobId)).toMatchObject({ state: 'NOT_RUN' });
-    expect(await F.reviewJobError(ctx, 'staff', jobId, 'ACCEPT', 'op-w2')).toContain('Run screening before accepting');
+    expect((await gate(jobId)).state).toBe('CLEAR');
+    await db().collection('kyc_checks').deleteMany({});
+    expect((await gate(jobId)).state).toBe('NOT_PASSED');
+    expect(await F.reviewJobError(ctx, 'staff', jobId, 'ACCEPT', 'op-w2')).toContain('Run KYC before accepting');
   });
 
-  it('staff can override a job with no run, and the activity says so', async () => {
+  it('staff can override a job with neither half, and the activity says so (behaviour 16)', async () => {
     const jobId = await submit();
+    await db().collection('screening_runs').deleteMany({});
     const accepted = await gql(ctx, 'staff', `mutation ($input: ReviewJobInput!) { reviewJob(input: $input) { id state } }`, {
       input: { operationId: 'op-override', jobId, decision: 'ACCEPT', overrideScreening: true }
     });
     expect(accepted.reviewJob.state).toBe('ACCEPTED');
-    const activity = await ctx.connection.db!.collection('activity_events').findOne({ operationId: 'JOB_REVIEWED:op-override' });
+    const activity = await db().collection('activity_events').findOne({ operationId: 'JOB_REVIEWED:op-override' });
     expect(activity?.message).toBe('Job review decision: Accepted with screening override');
   });
 
-  it('request-changes needs no run', async () => {
+  it('request-changes needs neither half', async () => {
     const jobId = await submit();
     const reviewed = await F.reviewJob(ctx, 'staff', jobId, 'REQUEST_EDITS', 'op-edits', 'Please revise the volumes.');
     expect(reviewed.state).toBe('CHANGES_REQUESTED');

@@ -31,7 +31,7 @@ describe('setAclidScreening', () => {
   });
 
   /**
-   * The rerun case: staff press "Run screening" on a job whose customer has
+   * The rerun case: staff press "Screen" on a job whose customer has
    * already verified, and Aclid is briefly unreachable. The failing run has no
    * screen id to offer, and it must not take the one we have with it.
    */
@@ -128,17 +128,6 @@ describe('setAclidScreening', () => {
     // nothing to read back and nothing to keep.
     expect(findById).not.toHaveBeenCalled();
     expect(findOneAndUpdate.mock.calls[0][1].$set.aclidScreening.screenId).toBe('screen-2');
-  });
-});
-
-describe('setAclidCustomerStatus', () => {
-  it('sets only that field, and only on a job that has an Aclid row', async () => {
-    const updateOne = jest.fn(() => ({ exec: jest.fn(async () => ({ modifiedCount: 1 })) }));
-    const service = new JobService({ updateOne } as any, {} as any, {} as any, {} as any);
-
-    await service.setAclidCustomerStatus('job-1', HomologyScreeningStatus.PASSED);
-
-    expect(updateOne).toHaveBeenCalledWith({ _id: 'job-1', aclidScreening: { $ne: null } }, { $set: { 'aclidScreening.customerStatus': 'PASSED' } });
   });
 });
 
