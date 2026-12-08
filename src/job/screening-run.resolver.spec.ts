@@ -1,4 +1,4 @@
-import { NotFoundException } from '@nestjs/common';
+import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { JobState } from './job.model';
 import { ScreeningRunResolver } from './screening-run.resolver';
 
@@ -51,5 +51,43 @@ describe('jobScreeningFreshness (biosecurity-evaluate-and-tweak behaviour 7)', (
     expect(jobScreening.screeningFreshness).toHaveBeenCalledWith(job);
     const missing = new ScreeningRunResolver({} as any, jobScreening, { findById: jest.fn(async () => null) } as any);
     await expect(missing.jobScreeningFreshness('nope')).rejects.toBeInstanceOf(NotFoundException);
+  });
+});
+
+describe('KYC operations (biosecurity-evaluate-and-tweak behaviours 9, 10, 12)', () => {
+  const staff: any = { sub: 's1', name: 'Sam Staff', email: 'sam@bu.edu', preferred_username: 'sam' };
+  const kyc = { state: 'CURRENT', message: null, check: null, fromJobId: null, fromJobName: null };
+  const make = (job: any): { resolver: ScreeningRunResolver; jobScreening: any } => {
+    const jobScreening: any = { runKyc: jest.fn(async () => kyc), jobKyc: jest.fn(async () => kyc) };
+    return { jobScreening, resolver: new ScreeningRunResolver({} as any, jobScreening, { findById: jest.fn(async () => job) } as any) };
+  };
+
+  it('runJobKyc runs KYC as the caller', async () => {
+    const job = { _id: 'job-1', state: JobState.SUBMITTED, email: 'a@bu.edu' };
+    const { resolver, jobScreening } = make(job);
+    await expect(resolver.runJobKyc('job-1', staff)).resolves.toBe(kyc);
+    expect(jobScreening.runKyc).toHaveBeenCalledWith(job, 'Sam Staff');
+  });
+
+  it('runJobKyc refuses a job in CREATING (behaviour 10)', async () => {
+    const { resolver, jobScreening } = make({ _id: 'job-1', state: JobState.CREATING, email: 'a@bu.edu' });
+    await expect(resolver.runJobKyc('job-1', staff)).rejects.toThrow(new BadRequestException('Submit the job before running KYC.'));
+    expect(jobScreening.runKyc).not.toHaveBeenCalled();
+  });
+
+  it('runJobKyc refuses a job with no customer email (Review Focus 1)', async () => {
+    const { resolver, jobScreening } = make({ _id: 'job-1', state: JobState.SUBMITTED, email: '  ' });
+    await expect(resolver.runJobKyc('job-1', staff)).rejects.toThrow(new BadRequestException('This job has no customer email to run KYC against.'));
+    expect(jobScreening.runKyc).not.toHaveBeenCalled();
+  });
+
+  it('jobKyc answers for the job; both 404 a missing one', async () => {
+    const job = { _id: 'job-1', state: JobState.ACCEPTED, email: 'a@bu.edu' };
+    const { resolver, jobScreening } = make(job);
+    await expect(resolver.jobKyc('job-1')).resolves.toBe(kyc);
+    expect(jobScreening.jobKyc).toHaveBeenCalledWith(job);
+    const missing = make(null).resolver;
+    await expect(missing.jobKyc('x')).rejects.toBeInstanceOf(NotFoundException);
+    await expect(missing.runJobKyc('x', staff)).rejects.toBeInstanceOf(NotFoundException);
   });
 });

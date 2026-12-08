@@ -75,7 +75,7 @@ export interface AclidCreateCustomerArgs {
   name: string;
   company: string;
   email?: string | null;
-  screenId: string;
+  screenId?: string | null;
 }
 
 type JsonObject = Record<string, unknown>;
@@ -357,7 +357,10 @@ export class AclidService implements OnModuleInit {
 
   /** `POST /v2/customers` — start sanctions / watchlist screening of one customer, tied to a screen. */
   async createCustomer(args: AclidCreateCustomerArgs): Promise<{ requesterId: string; status: string }> {
-    const body: JsonObject = { name: args.name, company: args.company, screen_id: args.screenId };
+    const body: JsonObject = { name: args.name, company: args.company };
+    if (args.screenId?.trim()) {
+      body.screen_id = args.screenId.trim();
+    }
     if (args.email?.trim()) {
       body.email = args.email.trim();
     }

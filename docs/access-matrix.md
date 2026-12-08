@@ -196,6 +196,8 @@ Biosecurity card, and the Review override.
 | `rerunJobHomologyScreening` | `jobs:view-all` |
 | `jobAcceptanceScreening(jobId)` | `jobs:view-all`: state and message only, never results |
 | `jobScreeningFreshness(jobId)` | `jobs:view-all`: whether flagged values changed since the newest completed screen, and when that screen started (biosecurity-evaluate-and-tweak) |
+| `jobKyc(jobId)` | `jobs:view-all`: the customer's effective KYC check (newest by owner email, any job) and its state (biosecurity-evaluate-and-tweak) |
+| `runJobKyc(jobId)` | `jobs:view-all`: posts one Aclid customer and writes one `kyc_checks` row; refuses CREATING and a job with no customer email. Never automatic. |
 | `startJobCustomerVerification` | `jobs:view-all` (was `jobs:view` + membership, 2026-11-02) |
 | `refreshJobAclidScreening` | `jobs:view-all` (was `jobs:view` + membership, 2026-11-02). Never starts a screen or posts a customer. |
 | `jobById` | `jobs:view-all`: the full record |

@@ -5,6 +5,9 @@ import { HomologyScreeningStatus, Job, JobState } from './job.model';
 import { ObjectTooLargeError } from '../workflow/services/workflow-parameter-files.service';
 import { fileRecordSliceName } from './job-screening-name.util';
 import { CustomerScreeningStatus, JobAcceptanceScreeningState, ScreeningRunTrigger } from './screening-run.model';
+import { JobKycState } from './kyc-check.model';
+import { KYC_MESSAGES, kycDetailsFingerprint } from './job-kyc.util';
+import { screeningCustomerDetails } from './screening-fingerprint.util';
 import { ACCEPTANCE_MESSAGES, decideAcceptanceScreening } from './screening-acceptance.util';
 
 const GIBSON_ASSEMBLY_SERVICE_NAME = 'Gibson Assembly';
@@ -48,6 +51,7 @@ function harness(
     job: Partial<Job> | null;
     readObject: jest.Mock;
     screeningRuns: any;
+    kycChecks: any;
   }> = {}
 ): {
   service: JobScreeningService;
@@ -64,6 +68,8 @@ function harness(
   pollCustomer: jest.Mock;
   getCustomer: jest.Mock;
   workflowService: any;
+  kycChecks: any;
+  jobService: any;
 } {
   const job = overrides.job === undefined ? ({ _id: 'job-1', workflows: [WORKFLOW_ID] } as unknown as Job) : (overrides.job as Job | null);
 
@@ -118,7 +124,13 @@ function harness(
     updateAclidLeg: jest.fn<Promise<void>, [string, Record<string, unknown>, Record<string, unknown>]>(async () => undefined)
   };
 
-  const service = new JobScreeningService(jobService, workflowService, workflowNodeService, dampLabServices, secureDnaService, aclidService, files, screeningRuns);
+  const kycChecks: any = overrides.kycChecks ?? {
+    create: jest.fn(async (c: any) => ({ _id: 'kyc-1', ...c })),
+    update: jest.fn(async () => undefined),
+    findNewestForEmail: jest.fn(async () => null)
+  };
+
+  const service = new JobScreeningService(jobService, workflowService, workflowNodeService, dampLabServices, secureDnaService, aclidService, files, screeningRuns, kycChecks);
   return {
     service,
     job,
@@ -133,7 +145,9 @@ function harness(
     createCustomer,
     pollCustomer,
     getCustomer,
-    workflowService
+    workflowService,
+    kycChecks,
+    jobService
   };
 }
 
@@ -1710,5 +1724,98 @@ describe('collectScreeningTargets from flagged files (biosecurity-tweaks)', () =
     const name = fileRecordSliceName(WORKFLOW_ID, 'n'.repeat(300), 'seqs', 12, 345);
     expect(name).toHaveLength(200);
     expect(name.endsWith('_f12_s345')).toBe(true);
+  });
+});
+
+describe('runKyc / jobKyc (biosecurity-evaluate-and-tweak behaviours 9–12)', () => {
+  const gibson = [{ id: 'n1', serviceName: GIBSON_ASSEMBLY_SERVICE_NAME, formData: [{ id: 'insert', value: DNA_A }] }];
+  const person = { _id: 'job-1', name: 'Plasmid prep', workflows: [WORKFLOW_ID], state: JobState.SUBMITTED, clientDisplayName: 'Ada', institute: 'BU', email: ' Ada@BU.edu ' };
+  const withJob = (over: Record<string, unknown> = {}): { job: Partial<Job> } => ({ job: { ...person, ...over } as unknown as Partial<Job> });
+  const written = (h: any): any => h.kycChecks.create.mock.calls[0][0];
+  /** findNewestForEmail returns what create wrote, as Mongo would. */
+  const remember = (h: any): void => h.kycChecks.findNewestForEmail.mockImplementation(async () => (h.kycChecks.create.mock.calls.length ? { _id: 'kyc-1', ...written(h) } : null));
+
+  it('posts the customer without a screen id when the job has none, and writes one check (behaviour 9)', async () => {
+    const h = harness(gibson, { aclidConfigured: true, ...withJob() });
+    remember(h);
+    const kyc = await h.service.runKyc(h.job!, 'Sam Staff');
+    expect(h.createCustomer).toHaveBeenCalledWith({ name: 'Ada', company: 'BU', email: 'Ada@BU.edu' });
+    expect(h.pollCustomer).toHaveBeenCalledWith('req_1');
+    expect(h.kycChecks.create).toHaveBeenCalledTimes(1);
+    expect(written(h)).toMatchObject({
+      jobId: 'job-1',
+      customerEmail: 'ada@bu.edu',
+      name: 'Ada',
+      company: 'BU',
+      email: 'Ada@BU.edu',
+      detailsFingerprint: kycDetailsFingerprint({ name: 'Ada', company: 'BU', email: 'Ada@BU.edu' }),
+      screenId: null,
+      status: 'PASSED',
+      requesterId: 'req_1',
+      triggeredBy: 'Sam Staff',
+      detail: null
+    });
+    expect(written(h).startedAt).toBeInstanceOf(Date);
+    expect(written(h).completedAt).toBeInstanceOf(Date);
+    expect(kyc).toMatchObject({ state: JobKycState.CURRENT, message: null, fromJobId: null, fromJobName: null });
+  });
+
+  it("adds the job's Aclid screen id when it has one", async () => {
+    const h = harness(gibson, { aclidConfigured: true, ...withJob({ aclidScreening: { screenId: 'scr_9' } }) });
+    await h.service.runKyc(h.job!, null);
+    expect(h.createCustomer).toHaveBeenCalledWith({ name: 'Ada', company: 'BU', email: 'Ada@BU.edu', screenId: 'scr_9' });
+    expect(written(h).screenId).toBe('scr_9');
+  });
+
+  it('Aclid unconfigured: one NOT_RUN check and no post (behaviour 10)', async () => {
+    const h = harness(gibson, { aclidConfigured: false, ...withJob() });
+    remember(h);
+    const kyc = await h.service.runKyc(h.job!, 'Sam Staff');
+    expect(h.createCustomer).not.toHaveBeenCalled();
+    expect(written(h)).toMatchObject({ status: 'NOT_RUN', detail: 'Aclid is not configured', requesterId: null });
+    expect(kyc).toMatchObject({ state: JobKycState.NOT_PASSED, message: KYC_MESSAGES.NOT_PASSED });
+  });
+
+  it('a not-enabled 403 gives NOT_AVAILABLE (behaviour 9)', async () => {
+    const h = harness(gibson, { aclidConfigured: true, ...withJob() });
+    h.createCustomer.mockRejectedValue(new AclidFeatureNotEnabledError('Feature "sanctions" is not enabled for your organization'));
+    await h.service.runKyc(h.job!, null);
+    expect(written(h)).toMatchObject({ status: 'NOT_AVAILABLE', requesterId: null, detail: 'Customer screening is not enabled for this Aclid account' });
+    expect(written(h).completedAt).toBeInstanceOf(Date);
+  });
+
+  it('a poll that runs out of time is IN_PROGRESS with no completedAt, keeping the id (behaviour 9)', async () => {
+    const h = harness(gibson, { aclidConfigured: true, ...withJob() });
+    h.pollCustomer.mockRejectedValue(new AclidCustomerPendingError(customerRecord({ status: CustomerScreeningStatus.IN_PROGRESS, verdict: 'needs_review' })));
+    await h.service.runKyc(h.job!, null);
+    expect(written(h)).toMatchObject({ status: 'IN_PROGRESS', requesterId: 'req_1', verdict: 'needs_review', completedAt: null });
+  });
+
+  it('any other error is UNAVAILABLE with the reason, keeping the id (behaviour 9)', async () => {
+    const h = harness(gibson, { aclidConfigured: true, ...withJob() });
+    h.pollCustomer.mockRejectedValue(new Error('boom'));
+    await h.service.runKyc(h.job!, null);
+    expect(written(h)).toMatchObject({ status: 'UNAVAILABLE', requesterId: 'req_1', detail: 'boom' });
+  });
+
+  it('jobKyc: NONE without a lookup when the owner has no email (Review Focus 1)', async () => {
+    const h = harness(gibson, withJob({ email: '  ' }));
+    await expect(h.service.jobKyc(h.job!)).resolves.toEqual({ state: JobKycState.NONE, message: KYC_MESSAGES.NONE, check: null, fromJobId: null, fromJobName: null });
+    expect(h.kycChecks.findNewestForEmail).not.toHaveBeenCalled();
+  });
+
+  it("jobKyc uses another job's check for the same customer and names that job (behaviour 11)", async () => {
+    const h = harness(gibson, withJob());
+    const check = { _id: 'kyc-0', jobId: 'job-0', status: 'PASSED', startedAt: new Date(), completedAt: new Date(), detailsFingerprint: kycDetailsFingerprint(screeningCustomerDetails(h.job!)) };
+    h.kycChecks.findNewestForEmail.mockResolvedValue(check);
+    h.jobService.findById.mockImplementation(async (id: string) => (id === 'job-0' ? { _id: 'job-0', name: 'Earlier order' } : h.job));
+    await expect(h.service.jobKyc(h.job!)).resolves.toEqual({ state: JobKycState.CURRENT, message: null, check, fromJobId: 'job-0', fromJobName: 'Earlier order' });
+    expect(h.kycChecks.findNewestForEmail).toHaveBeenCalledWith('ada@bu.edu');
+  });
+
+  it("jobKyc: the job's own check names no other job, and a newer failure outranks an older pass (behaviour 11)", async () => {
+    const h = harness(gibson, withJob());
+    h.kycChecks.findNewestForEmail.mockResolvedValue({ _id: 'kyc-2', jobId: 'job-1', status: 'FAILED', startedAt: new Date(), completedAt: new Date(), detailsFingerprint: 'x' });
+    await expect(h.service.jobKyc(h.job!)).resolves.toMatchObject({ state: JobKycState.NOT_PASSED, message: KYC_MESSAGES.NOT_PASSED, fromJobId: null, fromJobName: null });
   });
 });

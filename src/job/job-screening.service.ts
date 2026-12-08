@@ -34,6 +34,9 @@ import {
   ScreeningRunTrigger
 } from './screening-run.model';
 import { fitAclidLeg } from './screening-run.util';
+import { KycCheckService } from './kyc-check.service';
+import { JobKyc, JobKycState, KycCheck } from './kyc-check.model';
+import { decideJobKycState, KYC_MESSAGES, kycCustomerEmail, kycDetailsFingerprint } from './job-kyc.util';
 import { ACCEPTANCE_MESSAGES, decideAcceptanceScreening, isAcceptanceGatedState } from './screening-acceptance.util';
 import { headerIndexesFor, readTableRecords, TABLE_FILE_MAX_BYTES, TableRecords } from '../workflow/utils/table-file';
 import { TABLE_UPLOAD_KEY_PREFIX } from '../workflow/utils/table-answers';
@@ -103,7 +106,8 @@ export class JobScreeningService {
     private readonly secureDnaService: SecureDnaService,
     private readonly aclidService: AclidService,
     private readonly files: WorkflowParameterFilesService,
-    private readonly screeningRuns: ScreeningRunService
+    private readonly screeningRuns: ScreeningRunService,
+    private readonly kycChecks: KycCheckService
   ) {}
 
   /**
@@ -224,6 +228,70 @@ export class JobScreeningService {
     const run = await this.screeningRuns.findNewestCompletedForJob(String(job._id));
     if (!run) return unchanged;
     return { changedSinceLastScreen: !runFingerprintMatches(run, await this.screeningFingerprints(job)), lastScreenedAt: run.startedAt };
+  }
+
+  /**
+   * The customer's newest KYC check, from any job, and the state it puts this job in. A job with
+   * no owner email has no customer to match, so it reads NONE without a lookup. A read error propagates.
+   */
+  async effectiveKyc(job: Job): Promise<{ check: KycCheck | null; state: JobKycState }> {
+    const email = kycCustomerEmail(job);
+    if (!email) return { check: null, state: JobKycState.NONE };
+    const check = await this.kycChecks.findNewestForEmail(email);
+    return { check, state: decideJobKycState(check, kycDetailsFingerprint(screeningCustomerDetails(job)), new Date()) };
+  }
+
+  /** The job's effective KYC with its message, and the job it came from when another job's check covers this customer. */
+  async jobKyc(job: Job): Promise<JobKyc> {
+    const { check, state } = await this.effectiveKyc(job);
+    const message = state === JobKycState.CURRENT ? null : KYC_MESSAGES[state];
+    if (!check || String(check.jobId) === String(job._id)) return { state, message, check, fromJobId: null, fromJobName: null };
+    const fromJobId = String(check.jobId);
+    return { state, message, check, fromJobId, fromJobName: (await this.jobService.findById(fromJobId))?.name ?? null };
+  }
+
+  /**
+   * Post this job's customer to Aclid and record the outcome as one KYC check. Never throws on an
+   * Aclid failure: each becomes the check's status. Unconfigured Aclid posts nothing and records NOT_RUN.
+   */
+  async runKyc(job: Job, triggeredBy: string | null): Promise<JobKyc> {
+    const details = screeningCustomerDetails(job);
+    const screenId = job.aclidScreening?.screenId ?? null;
+    const startedAt = new Date();
+    const leg = this.aclidService.isConfigured() ? await this.postCustomer(job, details, screenId) : customerLeg(CustomerScreeningStatus.NOT_RUN, { detail: KYC_NOT_CONFIGURED_DETAIL });
+    await this.kycChecks.create({
+      jobId: String(job._id),
+      customerEmail: kycCustomerEmail(job),
+      ...details,
+      detailsFingerprint: kycDetailsFingerprint(details),
+      screenId,
+      status: leg.status,
+      requesterId: leg.requesterId ?? null,
+      verdict: leg.verdict ?? null,
+      decisionStatus: leg.decisionStatus ?? null,
+      checks: leg.checks ?? null,
+      counts: (leg.counts as Record<string, unknown> | null | undefined) ?? null,
+      raw: (leg.raw as Record<string, unknown> | null | undefined) ?? null,
+      detail: leg.detail ?? null,
+      triggeredBy,
+      startedAt,
+      completedAt: leg.status === CustomerScreeningStatus.IN_PROGRESS ? null : new Date()
+    });
+    return this.jobKyc(job);
+  }
+
+  /** Never throws: every failure becomes a leg status. */
+  private async postCustomer(job: Job, details: ReturnType<typeof screeningCustomerDetails>, screenId: string | null): Promise<ScreeningRunCustomerLeg> {
+    let requesterId: string | null = null;
+    try {
+      requesterId = (await this.aclidService.createCustomer({ name: details.name, company: details.company, email: details.email, ...(screenId ? { screenId } : {}) })).requesterId;
+      return customerLegFromRecord(await this.aclidService.pollCustomer(requesterId));
+    } catch (error) {
+      if (error instanceof AclidCustomerPendingError) return { ...customerLegFromRecord(error.customer), status: CustomerScreeningStatus.IN_PROGRESS };
+      if (error instanceof AclidFeatureNotEnabledError) return customerLeg(CustomerScreeningStatus.NOT_AVAILABLE, { requesterId, detail: CUSTOMER_NOT_ENABLED_DETAIL });
+      this.logger.error(`Aclid KYC failed for job ${String(job._id)}: ${messageOf(error)}`);
+      return customerLeg(CustomerScreeningStatus.UNAVAILABLE, { requesterId, detail: messageOf(error) });
+    }
   }
 
   /**
@@ -920,6 +988,7 @@ export class JobScreeningService {
   }
 }
 
+export const KYC_NOT_CONFIGURED_DETAIL = 'Aclid is not configured';
 const CUSTOMER_NOT_ENABLED_DETAIL = 'Customer screening is not enabled for this Aclid account';
 
 /** A customer leg with every field present, so the stored shape is uniform. */

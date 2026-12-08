@@ -229,6 +229,12 @@ describe('AclidService', () => {
       review: verdict === null ? null : { verdict, checks: [], counts: {} }
     });
 
+    it('createCustomer posts no screen_id when none is given (behaviour 9)', async () => {
+      fetchMock.mockResolvedValueOnce(ok({ requester_id: 'req_1', status: 'queued' }));
+      await new AclidService().createCustomer({ name: 'Ada', company: 'BU', email: 'a@bu.edu' });
+      expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({ name: 'Ada', company: 'BU', email: 'a@bu.edu' });
+    });
+
     it('createCustomer posts name, company, email and screen_id, and returns the requester id', async () => {
       fetchMock.mockResolvedValueOnce(ok({ requester_id: 'req_1', status: 'queued' }));
       const result = await new AclidService().createCustomer({ name: 'Ada', company: 'BU', email: 'a@bu.edu', screenId: 'scr_1' });

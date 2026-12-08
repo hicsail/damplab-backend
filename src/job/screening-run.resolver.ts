@@ -1,10 +1,15 @@
-import { Injectable, NotFoundException, UseGuards } from '@nestjs/common';
-import { Args, ID, Query, Resolver } from '@nestjs/graphql';
+import { BadRequestException, Injectable, NotFoundException, UseGuards } from '@nestjs/common';
+import { Args, ID, Mutation, Query, Resolver } from '@nestjs/graphql';
 import { AuthRolesGuard } from '../auth/auth.guard';
 import { RequirePermission } from '../auth/permissions/permissions.decorator';
 import { Permission } from '../auth/permissions/permission.enum';
 import { JobScreeningService } from './job-screening.service';
+import { CurrentUser } from '../auth/user.decorator';
+import { User } from '../auth/user.interface';
 import { JobService } from './job.service';
+import { JobState } from './job.model';
+import { kycCustomerEmail } from './job-kyc.util';
+import { JobKyc } from './kyc-check.model';
 import { JobAcceptanceScreening, JobScreeningFreshness, ScreeningRun } from './screening-run.model';
 import { ScreeningRunService } from './screening-run.service';
 
@@ -46,5 +51,23 @@ export class ScreeningRunResolver {
     const job = await this.jobService.findById(jobId);
     if (!job) throw new NotFoundException(`Job with ID ${jobId} not found`);
     return this.jobScreeningService.screeningFreshness(job);
+  }
+
+  @Query(() => JobKyc, { description: "The customer's effective KYC: the newest check for the job owner's email, from any job. jobs:view-all." })
+  @RequirePermission(Permission.JobsViewAll)
+  async jobKyc(@Args('jobId', { type: () => ID }) jobId: string): Promise<JobKyc> {
+    const job = await this.jobService.findById(jobId);
+    if (!job) throw new NotFoundException(`Job with ID ${jobId} not found`);
+    return this.jobScreeningService.jobKyc(job);
+  }
+
+  @Mutation(() => JobKyc, { description: 'Run KYC (an Aclid customer check) for the job owner now. Never automatic. jobs:view-all.' })
+  @RequirePermission(Permission.JobsViewAll)
+  async runJobKyc(@Args('jobId', { type: () => ID }) jobId: string, @CurrentUser() user: User): Promise<JobKyc> {
+    const job = await this.jobService.findById(jobId);
+    if (!job) throw new NotFoundException(`Job with ID ${jobId} not found`);
+    if (job.state === JobState.CREATING) throw new BadRequestException('Submit the job before running KYC.');
+    if (!kycCustomerEmail(job)) throw new BadRequestException('This job has no customer email to run KYC against.');
+    return this.jobScreeningService.runKyc(job, user?.name || user?.email || user?.preferred_username || null);
   }
 }
