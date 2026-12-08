@@ -105,12 +105,6 @@ describe('ScreeningRunService', () => {
     expect(model.findOne).not.toHaveBeenCalled();
   });
 
-  it('updateCustomerLeg sets the leg field by field', async () => {
-    const model = fakeModel();
-    await new ScreeningRunService(model).updateCustomerLeg('run-1', { detail: 'x' });
-    expect(model.updateOne).toHaveBeenCalledWith({ _id: 'run-1' }, { $set: { 'customer.detail': 'x' } });
-  });
-
   it('an older stored run reads an empty unscreenedNotes and null customer and fingerprint', () => {
     const Model = mongoose.model('ScreeningRunHydrateTest', ScreeningRunSchema);
     const run = Model.hydrate({

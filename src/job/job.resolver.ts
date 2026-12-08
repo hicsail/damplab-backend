@@ -466,15 +466,18 @@ export class JobResolver {
    * `rerunJobHomologyScreening`, which is staff-only.
    */
   @Mutation(() => Job, {
-    description: "Re-read this job's Aclid screen and record its current regulatory, verification and decision status. Does not re-screen. Staff-only."
+    description: "Re-read this job's Aclid screen and the customer's in-progress or needs-review KYC check. Never screens and never posts a customer. Staff-only."
   })
   @RequirePermission(Permission.JobsViewAll)
   async refreshJobAclidScreening(@Args('jobId', { type: () => ID }) jobId: string, @CurrentUser() user: User): Promise<Job> {
     const job = await this.jobForVerificationAccess(jobId, user);
+    // The customer's KYC check re-reads on its own: a review resolved at Aclid clears without a new check.
+    const kycRefreshed = await this.jobScreeningService.refreshKyc(job);
     const existing = job.aclidScreening;
     const screenId = existing?.screenId;
     if (!existing || !screenId) {
-      throw new BadRequestException('No Aclid screen on this job');
+      if (kycRefreshed) return job;
+      throw new BadRequestException('Nothing to refresh on this job');
     }
     const screen = await this.aclidService.getScreen(screenId);
     // The verdict is taken with the screen's per-sequence details in hand: Aclid leaves the
@@ -482,8 +485,6 @@ export class JobResolver {
     // be read has no verdict yet, so it reads In Progress and a later refresh settles it.
     const verdict = await this.jobScreeningService.readAclidVerdict(screen);
     const homologyStatus = verdict.unread ? HomologyScreeningStatus.IN_PROGRESS : verdict.homologyStatus;
-    // Re-read the customer leg Aclid holds: a review resolved there clears without a new screen.
-    const customerStatus = await this.jobScreeningService.refreshCustomerLeg(jobId);
     const verificationCompletedAt = screen.verificationCompletedAt ? new Date(screen.verificationCompletedAt) : null;
     const updated = await this.jobService.setAclidScreening(jobId, {
       ...existing,
@@ -494,8 +495,7 @@ export class JobResolver {
       verificationCompletedAt: verificationCompletedAt && !Number.isNaN(verificationCompletedAt.getTime()) ? verificationCompletedAt : null,
       // Same wording the screening run writes: a verdict clears the line, no
       // verdict names what Aclid did say.
-      detail: verdict.unread ? verdict.detail : homologyStatus === HomologyScreeningStatus.UNAVAILABLE ? `Aclid screen ${screen.status} without a regulatory status` : null,
-      customerStatus
+      detail: verdict.unread ? verdict.detail : homologyStatus === HomologyScreeningStatus.UNAVAILABLE ? `Aclid screen ${screen.status} without a regulatory status` : null
     });
 
     // The run that sent this screen catches up too (biosecurity-update): verdict, raw report, details.

@@ -17,7 +17,6 @@ import {
   effectiveAclidRegulatoryStatus,
   homologyStatusFromAclidScreen,
   isAclidLengthEligible,
-  jobCustomerStatusFromLeg,
   parseHomologyMode,
   rollupHomologyStatuses
 } from '../aclid/aclid-status.util';
@@ -852,31 +851,39 @@ export class JobScreeningService {
   }
 
   /**
-   * Re-read the newest run's customer leg from Aclid, so a review resolved there clears without a
-   * new screen. Never starts a screen and never throws. A failed read keeps the stored status and
-   * writes only `detail`: an API error, or Aclid switching the check off, must not unblock a leg
-   * that was NEEDS_REVIEW. Resolves the job's `customerStatus` for the leg as stored afterwards.
+   * Re-read the customer's effective KYC check from Aclid, so a review resolved there clears
+   * without a new check. Reads only a check with a requester id that is IN_PROGRESS or NEEDS_REVIEW,
+   * and never posts a customer. A failed read keeps the stored status and writes only `detail`: an
+   * API error, or Aclid switching the check off, must neither unblock nor re-block a customer.
+   * Resolves whether a read was attempted. Never throws.
    */
-  async refreshCustomerLeg(jobId: string): Promise<HomologyScreeningStatus> {
+  async refreshKyc(job: Job): Promise<boolean> {
     try {
-      const run = await this.screeningRuns.findNewestForJob(jobId);
-      const stored = run?.customer;
-      if (!run || !stored) return HomologyScreeningStatus.UNAVAILABLE;
-      const runId = String((run as { _id?: unknown })._id);
-      if (!stored.requesterId) return jobCustomerStatusFromLeg(stored.status);
+      const { check } = await this.effectiveKyc(job);
+      if (!check?.requesterId || (check.status !== CustomerScreeningStatus.IN_PROGRESS && check.status !== CustomerScreeningStatus.NEEDS_REVIEW)) return false;
+      const id = String((check as { _id?: unknown })._id);
       try {
-        const leg = customerLegFromRecord(await this.aclidService.getCustomer(stored.requesterId));
-        await this.screeningRuns.updateCustomerLeg(runId, leg);
-        return jobCustomerStatusFromLeg(leg.status);
+        const leg = customerLegFromRecord(await this.aclidService.getCustomer(check.requesterId));
+        await this.kycChecks.update(id, {
+          status: leg.status,
+          requesterId: leg.requesterId ?? check.requesterId,
+          verdict: leg.verdict ?? null,
+          decisionStatus: leg.decisionStatus ?? null,
+          checks: leg.checks ?? null,
+          counts: (leg.counts as Record<string, unknown> | null | undefined) ?? null,
+          raw: (leg.raw as Record<string, unknown> | null | undefined) ?? null,
+          detail: null,
+          ...(leg.status !== CustomerScreeningStatus.IN_PROGRESS && leg.status !== check.status ? { completedAt: new Date() } : {})
+        });
       } catch (error) {
         const detail = messageOf(error);
-        if (!(error instanceof AclidFeatureNotEnabledError)) this.logger.error(`Could not re-read Aclid customer ${stored.requesterId} for job ${jobId}: ${detail}`);
-        await this.screeningRuns.updateCustomerLeg(runId, { detail });
-        return jobCustomerStatusFromLeg(stored.status);
+        if (!(error instanceof AclidFeatureNotEnabledError)) this.logger.error(`Could not re-read Aclid customer ${check.requesterId} for job ${String(job._id)}: ${detail}`);
+        await this.kycChecks.update(id, { detail });
       }
+      return true;
     } catch (error) {
-      this.logger.error(`Could not refresh the customer leg for job ${jobId}: ${messageOf(error)}`);
-      return HomologyScreeningStatus.UNAVAILABLE;
+      this.logger.error(`Could not refresh KYC for job ${String(job?._id)}: ${messageOf(error)}`);
+      return false;
     }
   }
 
@@ -888,7 +895,7 @@ export class JobScreeningService {
       const details = aclidResultsUnread(screen, fetched) ? null : fetched;
       const base = written.detail ?? null;
       const fitted = fitAclidLeg({ ...written, details, detail: error ? (base ? `${base}; ${error}` : error) : base });
-      await this.screeningRuns.updateAclidLeg(runId, { details: fitted.details, raw: fitted.raw, detail: fitted.detail });
+      await this.screeningRuns.updateAclidLeg(runId, { ...(details ? { details: fitted.details } : {}), raw: fitted.raw, detail: fitted.detail });
     } catch (error) {
       this.logger.error(`Could not store Aclid details for screen ${screen.id}: ${messageOf(error)}`);
     }

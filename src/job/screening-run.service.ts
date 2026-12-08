@@ -51,13 +51,6 @@ export class ScreeningRunService {
     await this.model.updateOne({ _id: id }, { $set: set }).exec();
   }
 
-  /** The customer leg field by field (`customer.<key>`), so a refresh never wipes what it does not know. */
-  async updateCustomerLeg(id: string, leg: Partial<ScreeningRunCustomerLeg>): Promise<void> {
-    const set: Record<string, unknown> = {};
-    for (const [key, value] of Object.entries(leg)) set[`customer.${key}`] = value;
-    await this.model.updateOne({ _id: id }, { $set: set }).exec();
-  }
-
   /** Newest first, without the raw reports (Aclid's and the customer's) and the per-sequence details: the dropdown needs none. */
   async findForJob(jobId: string): Promise<ScreeningRun[]> {
     if (!mongoose.isValidObjectId(jobId)) return [];

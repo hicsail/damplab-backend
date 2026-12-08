@@ -148,21 +148,6 @@ export function customerScreeningStatus(verdict: string | null | undefined, deci
   }
 }
 
-/** The job's Customer row has no NEEDS_REVIEW; a review in flight reads as in progress. */
-export function jobCustomerStatusFromLeg(status: CustomerScreeningStatus): HomologyScreeningStatus {
-  switch (status) {
-    case CustomerScreeningStatus.PASSED:
-      return HomologyScreeningStatus.PASSED;
-    case CustomerScreeningStatus.FAILED:
-      return HomologyScreeningStatus.FAILED;
-    case CustomerScreeningStatus.IN_PROGRESS:
-    case CustomerScreeningStatus.NEEDS_REVIEW:
-      return HomologyScreeningStatus.IN_PROGRESS;
-    default:
-      return HomologyScreeningStatus.UNAVAILABLE;
-  }
-}
-
 export function rollupHomologyStatuses(statuses: HomologyScreeningStatus[]): HomologyScreeningStatus {
   if (statuses.some((s) => s === HomologyScreeningStatus.FAILED)) {
     return HomologyScreeningStatus.FAILED;

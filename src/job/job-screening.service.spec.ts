@@ -118,7 +118,6 @@ function harness(
     update: jest.fn(async () => undefined),
     findByAclidScreenId: jest.fn(async () => null),
     findNewestForJob: jest.fn(async () => null),
-    updateCustomerLeg: jest.fn(async () => undefined),
     updateAclidLeg: jest.fn<Promise<void>, [string, Record<string, unknown>, Record<string, unknown>]>(async () => undefined)
   };
 
@@ -1148,76 +1147,92 @@ describe('recordAclidRefresh (biosecurity-update behaviour 6, 13)', () => {
       expect(result).toBe('done');
       expect(screeningRuns.updateAclidLeg).toHaveBeenCalledTimes(1);
     });
+
+    it('the background details write leaves details out when Aclid returned none (finding: aclid-customer-screening W5-m1)', async () => {
+      const screeningRuns = {
+        create: jest.fn(),
+        update: jest.fn(),
+        findByAclidScreenId: jest.fn(async () => run({ screenId: 'scr_1', details: null })),
+        updateAclidLeg: jest.fn<Promise<void>, [string, Record<string, unknown>, Record<string, unknown>]>(async () => undefined)
+      };
+      const { service } = harness([], { screeningRuns });
+      (service as any).aclidService.getScreenDetails = jest.fn(async () => null);
+      await service.recordAclidRefresh(aclidScreen({ regulatoryStatus: 'controlled', raw: { id: 'scr_1' } }) as any);
+      await new Promise(setImmediate);
+      expect(screeningRuns.updateAclidLeg).toHaveBeenCalledTimes(2);
+      expect(screeningRuns.updateAclidLeg.mock.calls[1][1]).not.toHaveProperty('details');
+    });
   });
 });
 
-describe('refreshCustomerLeg (aclid-customer-screening)', () => {
-  const leg = (status: string, extra: Record<string, unknown> = {}): any => ({ _id: 'run-1', customer: { status, requesterId: 'req_1', ...extra } });
-  const setup = (newest: unknown): ReturnType<typeof harness> => {
-    const h = harness([]);
-    h.screeningRuns.findNewestForJob.mockImplementation(async () => newest);
+describe('refreshKyc (biosecurity-evaluate-and-tweak behaviour 14)', () => {
+  const job = { _id: 'job-1', workflows: [WORKFLOW_ID], state: JobState.SUBMITTED, email: 'a@bu.edu' } as unknown as Partial<Job>;
+  const stored = (over: Record<string, unknown> = {}): any => ({
+    _id: 'kyc-1',
+    jobId: 'job-0',
+    status: CustomerScreeningStatus.NEEDS_REVIEW,
+    requesterId: 'req_1',
+    startedAt: new Date('2026-12-01'),
+    completedAt: new Date('2026-12-01'),
+    detail: null,
+    detailsFingerprint: 'x',
+    ...over
+  });
+  const withCheck = (check: unknown): ReturnType<typeof harness> => {
+    const h = harness([], { job });
+    h.kycChecks.findNewestForEmail.mockResolvedValue(check);
     return h;
   };
 
-  it("re-reads the newest run's leg and writes all of it", async () => {
-    const h = setup(leg('NEEDS_REVIEW'));
-    h.getCustomer.mockResolvedValue(customerRecord());
-    await expect(h.service.refreshCustomerLeg('job-1')).resolves.toBe('PASSED');
+  it('re-reads a needs-review check and writes all of it, completing it now when it settles', async () => {
+    const h = withCheck(stored());
+    h.getCustomer.mockResolvedValue(customerRecord({ status: CustomerScreeningStatus.PASSED, verdict: 'no_issues_found' }));
+    await expect(h.service.refreshKyc(h.job!)).resolves.toBe(true);
     expect(h.getCustomer).toHaveBeenCalledWith('req_1');
-    expect(h.screeningRuns.updateCustomerLeg).toHaveBeenCalledWith(
-      'run-1',
-      expect.objectContaining({
-        status: 'PASSED',
-        verdict: expect.anything(),
-        decisionStatus: expect.anything(),
-        checks: expect.anything(),
-        counts: expect.anything(),
-        raw: expect.anything(),
-        detail: null
-      })
-    );
+    const [id, patch] = h.kycChecks.update.mock.calls[0];
+    expect(id).toBe('kyc-1');
+    expect(patch).toMatchObject({ status: 'PASSED', requesterId: 'req_1', verdict: 'no_issues_found', detail: null });
+    expect(patch.completedAt.getTime()).toBeGreaterThan(new Date('2026-12-01').getTime());
     expect(h.createCustomer).not.toHaveBeenCalled();
   });
 
-  it('NEEDS_REVIEW stores as IN_PROGRESS on the job', async () => {
-    const h = setup(leg('IN_PROGRESS'));
-    h.getCustomer.mockResolvedValue(customerRecord({ status: 'NEEDS_REVIEW' }));
-    await expect(h.service.refreshCustomerLeg('job-1')).resolves.toBe('IN_PROGRESS');
+  it('a check still in progress keeps completedAt unset', async () => {
+    const h = withCheck(stored({ status: CustomerScreeningStatus.IN_PROGRESS, completedAt: null }));
+    h.getCustomer.mockResolvedValue(customerRecord({ status: CustomerScreeningStatus.IN_PROGRESS }));
+    await h.service.refreshKyc(h.job!);
+    expect(h.kycChecks.update.mock.calls[0][1]).not.toHaveProperty('completedAt');
   });
 
-  it('an API error keeps the blocking status and writes only detail', async () => {
-    const h = setup(leg('NEEDS_REVIEW'));
-    h.getCustomer.mockRejectedValue(new Error('boom'));
-    await expect(h.service.refreshCustomerLeg('job-1')).resolves.toBe('IN_PROGRESS');
-    expect(h.screeningRuns.updateCustomerLeg).toHaveBeenCalledWith('run-1', { detail: 'boom' });
+  it('a failed read keeps the stored status and writes only detail (Review Focus 5)', async () => {
+    const h = withCheck(stored());
+    h.getCustomer.mockRejectedValue(new Error('Aclid 500'));
+    await expect(h.service.refreshKyc(h.job!)).resolves.toBe(true);
+    expect(h.kycChecks.update).toHaveBeenCalledWith('kyc-1', { detail: 'Aclid 500' });
   });
 
-  it('a not-enabled 403 on refresh does not unblock', async () => {
-    const h = setup(leg('NEEDS_REVIEW'));
-    h.getCustomer.mockRejectedValue(new AclidFeatureNotEnabledError('sanctions is not enabled for your organization'));
-    await expect(h.service.refreshCustomerLeg('job-1')).resolves.toBe('IN_PROGRESS');
-    for (const call of h.screeningRuns.updateCustomerLeg.mock.calls) expect(call[1]).not.toHaveProperty('status');
+  it('a not-enabled 403 on the read also writes only detail', async () => {
+    const h = withCheck(stored());
+    h.getCustomer.mockRejectedValue(new AclidFeatureNotEnabledError('Feature "sanctions" is not enabled for your organization'));
+    await h.service.refreshKyc(h.job!);
+    expect(h.kycChecks.update).toHaveBeenCalledWith('kyc-1', { detail: 'Aclid: Feature "sanctions" is not enabled for your organization' });
   });
 
-  it('a leg with no requester id is not read', async () => {
-    const h = setup({ _id: 'run-1', customer: { status: 'NOT_RUN', requesterId: null } });
-    await expect(h.service.refreshCustomerLeg('job-1')).resolves.toBe('UNAVAILABLE');
+  it.each([
+    ['a passed check', stored({ status: CustomerScreeningStatus.PASSED })],
+    ['a failed check', stored({ status: CustomerScreeningStatus.FAILED })],
+    ['a check with no requester id', stored({ requesterId: null })],
+    ['no check', null]
+  ])('reads nothing for %s and says so', async (_label, check) => {
+    const h = withCheck(check);
+    await expect(h.service.refreshKyc(h.job!)).resolves.toBe(false);
     expect(h.getCustomer).not.toHaveBeenCalled();
+    expect(h.kycChecks.update).not.toHaveBeenCalled();
   });
 
-  it('no run, or a run with no leg, reads UNAVAILABLE', async () => {
-    const h = setup(null);
-    await expect(h.service.refreshCustomerLeg('job-1')).resolves.toBe('UNAVAILABLE');
-    h.screeningRuns.findNewestForJob.mockImplementation(async () => ({ _id: 'run-1', customer: null }));
-    await expect(h.service.refreshCustomerLeg('job-1')).resolves.toBe('UNAVAILABLE');
-    expect(h.screeningRuns.updateCustomerLeg).not.toHaveBeenCalled();
-    expect(h.getCustomer).not.toHaveBeenCalled();
-  });
-
-  it('a storage error resolves UNAVAILABLE', async () => {
-    const h = harness([]);
-    h.screeningRuns.findNewestForJob.mockRejectedValue(new Error('mongo down'));
-    await expect(h.service.refreshCustomerLeg('job-1')).resolves.toBe('UNAVAILABLE');
+  it('a lookup error resolves false and never throws', async () => {
+    const h = withCheck(null);
+    h.kycChecks.findNewestForEmail.mockRejectedValue(new Error('db down'));
+    await expect(h.service.refreshKyc(h.job!)).resolves.toBe(false);
   });
 });
 

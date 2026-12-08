@@ -199,7 +199,7 @@ Biosecurity card, and the Review override.
 | `jobKyc(jobId)` | `jobs:view-all`: the customer's effective KYC check (newest by owner email, any job) and its state (biosecurity-evaluate-and-tweak) |
 | `runJobKyc(jobId)` | `jobs:view-all`: posts one Aclid customer and writes one `kyc_checks` row; refuses CREATING and a job with no customer email. Never automatic. |
 | `startJobCustomerVerification` | `jobs:view-all` (was `jobs:view` + membership, 2026-11-02) |
-| `refreshJobAclidScreening` | `jobs:view-all` (was `jobs:view` + membership, 2026-11-02). Never starts a screen or posts a customer. |
+| `refreshJobAclidScreening` | `jobs:view-all` (was `jobs:view` + membership, 2026-11-02). Re-reads the job's Aclid screen when it has one, and the customer's effective KYC check when it is In progress or Needs review; refuses only when neither applies. Never starts a screen or posts a customer. |
 | `jobById` | `jobs:view-all`: the full record |
 | `Job.homologyScreening`, `Job.aclidScreening`, `Job.screeningBatchIds` | field-gated on `jobs:view-all` on every path (`jobsForViewer`, member mutations, nested Jobs); null for anyone else |
 | `ownJobById` | membership; screening fields are removed without `jobs:view-all`, staff get the customer view |

@@ -64,6 +64,8 @@ optional for them.
 
 **KYC** posts `POST /v2/customers` with the job's name, institute and email (and `screen_id` when the job has an Aclid screen) and writes one `kyc_checks` row. *Not available* (Aclid's sanctions feature switched off) no longer clears acceptance: an Administrator overrides instead.
 
+**Refresh results** re-reads an In progress or Needs review KYC check at Aclid (`GET /v2/customers/{id}`) and the job's Aclid screen, either without the other. It never posts a new customer.
+
 ## Permission: `jobs:view-all`
 
 Every biosecurity read, the rerun, the batch screens and the verification link require `jobs:view-all`
