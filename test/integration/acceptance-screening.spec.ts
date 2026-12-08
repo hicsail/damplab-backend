@@ -187,6 +187,13 @@ describe('acceptance screening gate', () => {
   it('accepting freezes a record staff can read, with values copied; a customer is refused (A3)', async () => {
     const jobId = await submit();
     await passKyc(jobId);
+    // The Aclid leg the configured zero-target path writes. The fixture runs unconfigured, so the run has none (F30).
+    const run = (await db()
+      .collection('screening_runs')
+      .findOne({ jobId: new mongoose.Types.ObjectId(jobId) }, { sort: { startedAt: -1 } }))!;
+    await db()
+      .collection('screening_runs')
+      .updateOne({ _id: run._id }, { $set: { aclid: { screenId: null, homologyStatus: 'UNAVAILABLE', detail: 'No screenable sequences' } } });
     await F.reviewJob(ctx, 'staff', jobId, 'ACCEPT', 'op-record');
     const query = `query ($jobId: ID!) { jobScreeningAcceptances(jobId: $jobId) {
       id jobId operationId acceptedAt acceptedByName acceptedJobVersionNumber overridden gateState gateMessage
@@ -201,7 +208,7 @@ describe('acceptance screening gate', () => {
       overridden: false,
       gateState: 'CLEAR',
       gateMessage: null,
-      screen: { status: 'UNAVAILABLE', trigger: 'SUBMISSION', sequenceCount: 0, unscreenedNoteCount: 0 },
+      screen: { status: 'UNAVAILABLE', trigger: 'SUBMISSION', sequenceCount: 0, unscreenedNoteCount: 0, aclidHomologyStatus: 'UNAVAILABLE' },
       kyc: { state: 'CURRENT', status: 'PASSED', verdict: 'no_issues_found', fromJobId: null, triggeredBy: 'Seeded', email: 'client@bu.test' }
     });
     expect(records[0].acceptedAt).toEqual(expect.any(String));
@@ -212,6 +219,9 @@ describe('acceptance screening gate', () => {
       .collection('kyc_checks')
       .updateMany({}, { $set: { status: 'FAILED', verdict: 'changed' } });
     expect((await gql(ctx, 'staff', query, { jobId })).jobScreeningAcceptances[0].kyc).toMatchObject({ status: 'PASSED', verdict: 'no_issues_found' });
+
+    // The Aclid leg's status is stored on the record, not only served (F30).
+    expect((await db().collection('screening_acceptances').findOne({}))?.screen.aclidHomologyStatus).toBe('UNAVAILABLE');
 
     // A record written before the Screen half kept its note count reads 0 (F29), and its Aclid status null (F30).
     await db()
