@@ -134,4 +134,15 @@ describe('screenSnapshot', () => {
     expect(screenSnapshot({ ...run, unscreenedNotes: [] })).toMatchObject({ unscreenedNoteCount: 0 });
     expect(screenSnapshot({ ...run, unscreenedNotes: undefined })).toMatchObject({ unscreenedNoteCount: 0 });
   });
+
+  it("copies the Aclid leg's status, so the record reads a screen Aclid was still running as the card does (F30)", () => {
+    const pending = { ...run, sequenceCount: 2, aclid: { homologyStatus: HomologyScreeningStatus.IN_PROGRESS } };
+    expect(screenSnapshot(pending)).toMatchObject({ status: HomologyScreeningStatus.UNAVAILABLE, aclidHomologyStatus: HomologyScreeningStatus.IN_PROGRESS });
+    expect(screenSnapshot({ ...run, aclid: { homologyStatus: HomologyScreeningStatus.PASSED } })).toMatchObject({ aclidHomologyStatus: HomologyScreeningStatus.PASSED });
+  });
+
+  it('a run with no Aclid leg freezes null (F30)', () => {
+    expect(screenSnapshot({ ...run, aclid: null })).toMatchObject({ aclidHomologyStatus: null });
+    expect(screenSnapshot({ ...run, aclid: undefined })).toMatchObject({ aclidHomologyStatus: null });
+  });
 });

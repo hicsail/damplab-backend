@@ -1937,7 +1937,17 @@ describe('acceptanceSnapshot (biosecurity-evaluate-and-tweak A3)', () => {
 
     expect(snapshot.gate).toEqual(await h.service.acceptanceScreening(h.job!));
     expect(snapshot.gate.state).toBe(JobAcceptanceScreeningState.CLEAR);
-    expect(snapshot.screen).toEqual({ runId: 'run-9', status: 'PASSED', trigger: 'RERUN', startedAt, completedAt, sequenceCount: 1, unscreenedNoteCount: 0, triggeredBy: 'Staff Person' });
+    expect(snapshot.screen).toEqual({
+      runId: 'run-9',
+      status: 'PASSED',
+      trigger: 'RERUN',
+      startedAt,
+      completedAt,
+      sequenceCount: 1,
+      unscreenedNoteCount: 0,
+      aclidHomologyStatus: 'PASSED',
+      triggeredBy: 'Staff Person'
+    });
     expect(snapshot.kyc).toEqual({
       checkId: 'kyc-7',
       state: JobKycState.CURRENT,

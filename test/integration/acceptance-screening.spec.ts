@@ -190,7 +190,7 @@ describe('acceptance screening gate', () => {
     await F.reviewJob(ctx, 'staff', jobId, 'ACCEPT', 'op-record');
     const query = `query ($jobId: ID!) { jobScreeningAcceptances(jobId: $jobId) {
       id jobId operationId acceptedAt acceptedByName acceptedJobVersionNumber overridden gateState gateMessage
-      screen { runId status trigger sequenceCount unscreenedNoteCount triggeredBy }
+      screen { runId status trigger sequenceCount unscreenedNoteCount aclidHomologyStatus triggeredBy }
       kyc { checkId state status verdict fromJobId fromJobName name email triggeredBy }
     } }`;
     const records = (await gql(ctx, 'staff', query, { jobId })).jobScreeningAcceptances;
@@ -213,12 +213,16 @@ describe('acceptance screening gate', () => {
       .updateMany({}, { $set: { status: 'FAILED', verdict: 'changed' } });
     expect((await gql(ctx, 'staff', query, { jobId })).jobScreeningAcceptances[0].kyc).toMatchObject({ status: 'PASSED', verdict: 'no_issues_found' });
 
-    // A record written before the Screen half kept its note count reads 0 (F29).
+    // A record written before the Screen half kept its note count reads 0 (F29), and its Aclid status null (F30).
     await db()
       .collection('screening_acceptances')
-      .updateMany({}, { $unset: { 'screen.unscreenedNoteCount': '' } });
-    expect((await db().collection('screening_acceptances').findOne({}))?.screen).not.toHaveProperty('unscreenedNoteCount');
-    expect((await gql(ctx, 'staff', query, { jobId })).jobScreeningAcceptances[0].screen.unscreenedNoteCount).toBe(0);
+      .updateMany({}, { $unset: { 'screen.unscreenedNoteCount': '', 'screen.aclidHomologyStatus': '' } });
+    const stored = (await db().collection('screening_acceptances').findOne({}))?.screen;
+    expect(stored).not.toHaveProperty('unscreenedNoteCount');
+    expect(stored).not.toHaveProperty('aclidHomologyStatus');
+    const oldScreen = (await gql(ctx, 'staff', query, { jobId })).jobScreeningAcceptances[0].screen;
+    expect(oldScreen.unscreenedNoteCount).toBe(0);
+    expect(oldScreen.aclidHomologyStatus).toBeNull();
 
     const refused = await gqlRaw(ctx, 'customer', query, { jobId });
     expect(refused.errors?.[0]?.message).toMatch(/permission|role|forbidden/i);

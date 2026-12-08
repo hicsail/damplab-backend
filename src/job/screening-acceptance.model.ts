@@ -44,6 +44,14 @@ export class ScreeningAcceptanceScreen {
   @Field(() => Int, { description: 'How many unscreened notes the run had; a zero-sequence run with any blocked' })
   unscreenedNoteCount: number;
 
+  /**
+   * The run's Aclid leg status. A run that reads unavailable while Aclid is still screening is In
+   * progress, not Unavailable. Null when the run had no Aclid leg, and on records written before this field.
+   */
+  @Prop({ type: String, enum: HomologyScreeningStatus, default: null })
+  @Field(() => HomologyScreeningStatus, { nullable: true, description: "The run's Aclid leg status; null when it had none" })
+  aclidHomologyStatus?: HomologyScreeningStatus | null;
+
   @Prop({ type: String, default: null })
   @Field(() => String, { nullable: true, description: 'Display name of who ran it; null for submission' })
   triggeredBy?: string | null;

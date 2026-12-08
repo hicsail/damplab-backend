@@ -22,6 +22,7 @@ export function screenSnapshot(run: ScreeningRun): ScreeningAcceptanceScreen {
     completedAt: run.completedAt ?? null,
     sequenceCount: run.sequenceCount ?? 0,
     unscreenedNoteCount: (run.unscreenedNotes ?? []).length,
+    aclidHomologyStatus: run.aclid?.homologyStatus ?? null,
     triggeredBy: run.triggeredBy ?? null
   };
 }
