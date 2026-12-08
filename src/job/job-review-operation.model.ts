@@ -76,6 +76,10 @@ export class JobReviewOperation {
   @Prop({ type: Boolean, required: false })
   screeningOverridden?: boolean;
 
+  /** The gate message the override passed, stored with `screeningOverridden` so a resumed operation writes the same staff-only entry. */
+  @Prop({ type: String, required: false })
+  screeningOverrideMessage?: string;
+
   /**
    * The content version this command puts the graph back to, captured when the
    * command was journaled so a retry restores the same one.

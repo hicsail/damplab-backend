@@ -10,6 +10,7 @@ import { User } from '../auth/user.interface';
 import { JobService } from '../job/job.service';
 import { isJobMember } from '../job/job-membership';
 import { hasPermission } from '../auth/permissions/permissions';
+import { redactLegacyOverrideActivity } from '../job/screening-override-redaction.util';
 
 @Resolver(() => ActivityEvent)
 @UseGuards(AuthRolesGuard)
@@ -38,6 +39,9 @@ export class ActivityResolver {
     const job = await this.jobService.findById(String(jobId));
     if (!job) throw new NotFoundException(`Job with ID ${jobId} not found`);
     if (!hasPermission(user, Permission.JobsViewAll) && !isJobMember(job, user)) throw new ForbiddenException('You do not have permission to see the activity on this job');
-    return this.activityService.listEventsForJob({ jobId, limit, before, types });
+    // Staff-only events (the screening override, KYC runs) go to jobs:view-all alone; a member also reads legacy override rows as a plain acceptance.
+    const viewAll = hasPermission(user, Permission.JobsViewAll);
+    const events = await this.activityService.listEventsForJob({ jobId, limit, before, types, includeStaffOnly: viewAll });
+    return viewAll ? events : events.map(redactLegacyOverrideActivity);
   }
 }

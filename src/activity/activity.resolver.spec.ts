@@ -25,3 +25,26 @@ describe('ActivityResolver.jobActivityTimeline — scoped to the job', () => {
     expect(activity.listEventsForJob).not.toHaveBeenCalled();
   });
 });
+
+describe('ActivityResolver.jobActivityTimeline: staff-only events and legacy override rows (A2)', () => {
+  const legacy = { message: 'Job review decision: Accepted with screening override', jobId: 'job-1' };
+  const other = { message: 'Job submitted' };
+
+  it('asks for staff-only events only on behalf of a jobs:view-all holder', async () => {
+    const { resolver, activity } = harness();
+    await resolver.jobActivityTimeline('job-1', null, null, null, user('m', 'member@x.org'));
+    expect(activity.listEventsForJob).toHaveBeenLastCalledWith(expect.objectContaining({ includeStaffOnly: false }));
+    await resolver.jobActivityTimeline('job-1', null, null, null, user('t', 't@bu.edu', [Role.Technician]));
+    expect(activity.listEventsForJob).toHaveBeenLastCalledWith(expect.objectContaining({ includeStaffOnly: true }));
+  });
+
+  it('reads a legacy override message as Accepted for a member, on a copy, and raw for view-all', async () => {
+    const { resolver, activity } = harness();
+    activity.listEventsForJob.mockResolvedValue([legacy, other]);
+    const asMember = await resolver.jobActivityTimeline('job-1', null, null, null, user('m', 'member@x.org'));
+    expect(asMember.map((e) => e.message)).toEqual(['Job review decision: Accepted', 'Job submitted']);
+    expect(legacy.message).toBe('Job review decision: Accepted with screening override');
+    const asStaff = await resolver.jobActivityTimeline('job-1', null, null, null, user('t', 't@bu.edu', [Role.Technician]));
+    expect(asStaff.map((e) => e.message)).toEqual(['Job review decision: Accepted with screening override', 'Job submitted']);
+  });
+});

@@ -19,6 +19,8 @@ export interface CreateActivityEventInput {
   workflowNodeId?: string | null;
   serviceName?: string | null;
   createdAt?: Date;
+  /** Only a caller with jobs:view-all reads it. */
+  staffOnly?: boolean;
 }
 
 @Injectable()
@@ -44,7 +46,8 @@ export class ActivityService {
       operationId: input.operationId ?? undefined,
       workflowId: input.workflowId ?? undefined,
       workflowNodeId: input.workflowNodeId ?? undefined,
-      serviceName: input.serviceName ?? undefined
+      serviceName: input.serviceName ?? undefined,
+      ...(input.staffOnly ? { staffOnly: true } : {})
     });
   }
 
@@ -62,15 +65,17 @@ export class ActivityService {
   async listEvents(input?: { limit?: number | null; since?: Date | null }): Promise<ActivityEventEntity[]> {
     const limit = Math.min(200, Math.max(1, input?.limit ?? 50));
     const since = input?.since ?? null;
-    const filter: Record<string, unknown> = since ? { createdAt: { $gte: since } } : {};
+    // The TV feed is a public screen: staff-only events never reach it.
+    const filter: Record<string, unknown> = { staffOnly: { $ne: true }, ...(since ? { createdAt: { $gte: since } } : {}) };
     return this.activityModel.find(filter).sort({ createdAt: -1 }).limit(limit).lean().exec();
   }
 
-  async listEventsForJob(input: { jobId: string; limit?: number | null; before?: Date | null; types?: ActivityEventType[] | null }): Promise<ActivityEventEntity[]> {
+  async listEventsForJob(input: { jobId: string; limit?: number | null; before?: Date | null; types?: ActivityEventType[] | null; includeStaffOnly?: boolean }): Promise<ActivityEventEntity[]> {
     const limit = Math.min(200, Math.max(1, input.limit ?? 50));
     const filter: Record<string, unknown> = { jobId: input.jobId };
     if (input.before) filter.createdAt = { $lt: input.before };
     if (input.types?.length) filter.type = { $in: input.types };
+    if (!input.includeStaffOnly) filter.staffOnly = { $ne: true };
     return this.activityModel.find(filter).sort({ createdAt: -1 }).limit(limit).lean().exec();
   }
 }

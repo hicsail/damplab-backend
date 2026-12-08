@@ -204,5 +204,6 @@ Biosecurity card, and the Review override.
 | `Job.homologyScreening`, `Job.aclidScreening`, `Job.screeningBatchIds` | field-gated on `jobs:view-all` on every path (`jobsForViewer`, member mutations, nested Jobs); null for anyone else |
 | `ownJobById` | membership; screening fields are removed without `jobs:view-all`, staff get the customer view |
 | `reviewJob` ACCEPT | `@Roles(DamplabStaff)` plus the screening gate, with no role exemption (2026-11-01). Mirrored by the Review modal. Request-changes decisions and a job currently ACCEPTED are not gated. |
-| `reviewJob` with `overrideScreening` | `@Roles(DamplabStaff)`: every Administrator (2026-11-02) |
+| `reviewJob` with `overrideScreening` | `@Roles(DamplabStaff)`: every Administrator (2026-11-02). Recorded only as one staff-only activity event, `Accepted with screening override: <gate message>`; history, the activity feed and the comment all read *Accepted*. |
+| `jobActivityTimeline` | `jobs:view` scoped to the job (member or `jobs:view-all`). **Staff-only events** (`staffOnly`: the screening override, KYC runs and refreshes) need `jobs:view-all`; the lab-status TV feed (`activityEvents`) never returns them. Rows written before 2026-12-08 that read *Accepted with screening override* read *Accepted* without `jobs:view-all`, as does `Job.versions`' note. |
 | Saving `screening` / `screeningFields` on a parameter | the existing catalog-edit gates of `updateService` / `createService` and the parameter-set mutations; no new gate |

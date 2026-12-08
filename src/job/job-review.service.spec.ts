@@ -1,6 +1,6 @@
 import { BadRequestException, ConflictException, ForbiddenException } from '@nestjs/common';
 import { CustomerActionRequired, JobState } from './job.model';
-import { ACCEPTED_WITH_OVERRIDE, JobReviewService } from './job-review.service';
+import { JobReviewService } from './job-review.service';
 import { JobScreeningService } from './job-screening.service';
 import { JobReviewDecision } from './dto/review-job.input';
 import { JobVersionAuthorRole } from '../job-version/job-version.model';
@@ -1497,9 +1497,14 @@ describe('JobReviewService screening override', () => {
     await service.reviewJob({ ...accept, operationId: 'ovr-1' }, staff);
 
     expect(job.state).toBe(JobState.ACCEPTED);
-    expect(operations[0]).toMatchObject({ screeningOverrideRequested: true, screeningOverridden: true });
-    expect(versions.find((v: any) => v.operationId === 'ovr-1')?.note).toBe(ACCEPTED_WITH_OVERRIDE);
-    expect(activityEvents[0].message).toBe(`Job review decision: ${ACCEPTED_WITH_OVERRIDE}`);
+    expect(operations[0]).toMatchObject({ screeningOverrideRequested: true, screeningOverridden: true, screeningOverrideMessage: 'nope' });
+    // Everything the customer can read says Accepted; the override is one staff-only entry.
+    expect(versions.find((v: any) => v.operationId === 'ovr-1')?.note).toBe('Accepted');
+    expect(activityEvents.find((e: any) => e.type === 'JOB_REVIEWED').message).toBe('Job review decision: Accepted');
+    const overridden = activityEvents.filter((e: any) => e.type === 'JOB_SCREENING_OVERRIDDEN');
+    expect(overridden).toHaveLength(1);
+    expect(overridden[0]).toMatchObject({ operationId: 'JOB_SCREENING_OVERRIDDEN:ovr-1', message: 'Accepted with screening override: nope', jobId: JOB_ID, staffOnly: true });
+    expect(overridden[0].actorDisplayName).toBe(operations[0].actorName);
     // The customer's comment stays a plain acceptance.
     expect(comments[0].content).toBe('Review decision: Accepted');
   });
@@ -1512,6 +1517,7 @@ describe('JobReviewService screening override', () => {
     expect(job.state).toBe(JobState.ACCEPTED);
     expect(operations[0].screeningOverridden).toBeUndefined();
     expect(activityEvents[0].message).toBe('Job review decision: Accepted');
+    expect(activityEvents).toHaveLength(1);
   });
 
   it('any staff actor may override (behaviour 18)', async () => {
@@ -1539,15 +1545,20 @@ describe('JobReviewService screening override', () => {
     await expect(service.reviewJob({ jobId: JOB_ID, decision: JobReviewDecision.ACCEPT, operationId: 'ovr-5' }, staff)).rejects.toBeInstanceOf(ConflictException);
   });
 
-  it('a resumed overridden operation still writes the override wording', async () => {
+  it('a resumed overridden operation writes the staff-only override entry once, with the gate message it passed', async () => {
     const { service, job, activityEvents, jobScreening, failActivityOnce } = buildHarness();
     jobScreening.acceptanceScreening.mockResolvedValue({ state: 'NOT_PASSED', message: 'nope' });
     failActivityOnce();
     await expect(service.reviewJob({ ...accept, operationId: 'ovr-6' }, staff)).rejects.toThrow('activity failed');
+    // Screening reads differently on the resume; the stored message is what is written.
+    jobScreening.acceptanceScreening.mockResolvedValue({ state: 'CLEAR', message: null });
 
     await service.reviewJob({ ...accept, operationId: 'ovr-6' }, staff);
 
     expect(job.state).toBe(JobState.ACCEPTED);
-    expect(activityEvents[0].message).toBe(`Job review decision: ${ACCEPTED_WITH_OVERRIDE}`);
+    expect(activityEvents.find((e: any) => e.type === 'JOB_REVIEWED').message).toBe('Job review decision: Accepted');
+    const overridden = activityEvents.filter((e: any) => e.type === 'JOB_SCREENING_OVERRIDDEN');
+    expect(overridden).toHaveLength(1);
+    expect(overridden[0].message).toBe('Accepted with screening override: nope');
   });
 });

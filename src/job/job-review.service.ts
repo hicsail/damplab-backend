@@ -8,6 +8,7 @@ import { JobVersion, JobVersionAuthorRole } from '../job-version/job-version.mod
 import { JobVersionService } from '../job-version/job-version.service';
 import { SOWStatus } from '../sow/sow.model';
 import { SOWService } from '../sow/sow.service';
+import { LEGACY_OVERRIDE_NOTE } from './screening-override-redaction.util';
 import { ActivityService } from '../activity/activity.service';
 import { ActivityEventType } from '../activity/activity-event.model';
 import { CancelJobInput, JobReviewDecision, RejectJobReviewInput, RequestJobEditAccessInput, RespondToJobReviewInput, ReviewJobInput, WithdrawJobInput } from './dto/review-job.input';
@@ -49,8 +50,8 @@ interface OperationIdentity {
   screeningOverride?: boolean;
 }
 
-/** What history and activity call an acceptance the screening override let through. */
-export const ACCEPTED_WITH_OVERRIDE = 'Accepted with screening override';
+/** What history and activity called an acceptance the override let through, before it became staff-only. Legacy rows only: nothing writes it now. */
+export const ACCEPTED_WITH_OVERRIDE = LEGACY_OVERRIDE_NOTE;
 
 interface ReviewMapping {
   action: CustomerActionRequired;
@@ -378,7 +379,7 @@ export class JobReviewService {
       const refusal = await this.acceptanceRefusal(job);
       if (refusal && operation.screeningOverrideRequested) {
         // Recorded only when the override changed the outcome: overriding a cleared job is a plain accept.
-        await this.updateOperationProgress(operation, { screeningOverridden: true });
+        await this.updateOperationProgress(operation, { screeningOverridden: true, screeningOverrideMessage: refusal });
       } else if (refusal) {
         await this.casOperationStatus(operation, JobReviewOperationStatus.PENDING, JobReviewOperationStatus.CONFLICTED);
         throw new BadRequestException(refusal);
@@ -471,7 +472,7 @@ export class JobReviewService {
         job,
         JobState.ACCEPTED,
         { role: JobVersionAuthorRole.STAFF, sub: operation.actorSub, name: operation.actorName, org: operation.actorOrg },
-        operation.screeningOverridden ? ACCEPTED_WITH_OVERRIDE : 'Accepted',
+        'Accepted',
         operation.operationId,
         version.workflows
       );
@@ -515,8 +516,7 @@ export class JobReviewService {
 
   private async writeReviewActivity(operation: JobReviewOperation): Promise<void> {
     if (operation.activityWrittenAt) return;
-    const accepted = operation.screeningOverridden ? ACCEPTED_WITH_OVERRIDE : 'Accepted';
-    const decision = operation.decision === JobReviewDecision.ACCEPT ? accepted : this.reviewMapping(operation.decision as Exclude<JobReviewDecision, JobReviewDecision.ACCEPT>).heading;
+    const decision = operation.decision === JobReviewDecision.ACCEPT ? 'Accepted' : this.reviewMapping(operation.decision as Exclude<JobReviewDecision, JobReviewDecision.ACCEPT>).heading;
     await this.activityService.createEventIdempotent({
       type: ActivityEventType.JOB_REVIEWED,
       operationId: `JOB_REVIEWED:${operation.operationId}`,
@@ -524,6 +524,17 @@ export class JobReviewService {
       actorDisplayName: operation.actorName,
       jobId: operation.jobId
     });
+    // The customer reads "Accepted"; the override itself is for staff.
+    if (operation.screeningOverridden) {
+      await this.activityService.createEventIdempotent({
+        type: ActivityEventType.JOB_SCREENING_OVERRIDDEN,
+        operationId: `JOB_SCREENING_OVERRIDDEN:${operation.operationId}`,
+        message: `Accepted with screening override: ${operation.screeningOverrideMessage ?? 'screening had not cleared'}`,
+        actorDisplayName: operation.actorName,
+        jobId: operation.jobId,
+        staffOnly: true
+      });
+    }
     await this.updateOperationProgress(operation, { activityWrittenAt: new Date() });
   }
 

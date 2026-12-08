@@ -168,7 +168,7 @@ describe('acceptance screening gate', () => {
     expect(await F.reviewJobError(ctx, 'staff', jobId, 'ACCEPT', 'op-w2')).toContain('Run KYC before accepting');
   });
 
-  it('staff can override a job with neither half, and the activity says so (behaviour 16)', async () => {
+  it('staff can override a job with neither half, and the staff-only activity says so (behaviour 16, A2)', async () => {
     const jobId = await submit();
     await db().collection('screening_runs').deleteMany({});
     const accepted = await gql(ctx, 'staff', `mutation ($input: ReviewJobInput!) { reviewJob(input: $input) { id state } }`, {
@@ -176,7 +176,12 @@ describe('acceptance screening gate', () => {
     });
     expect(accepted.reviewJob.state).toBe('ACCEPTED');
     const activity = await db().collection('activity_events').findOne({ operationId: 'JOB_REVIEWED:op-override' });
-    expect(activity?.message).toBe('Job review decision: Accepted with screening override');
+    // The customer-visible text reads Accepted; the override is one staff-only entry (amendment A2).
+    expect(activity?.message).toBe('Job review decision: Accepted');
+    const overridden = await db().collection('activity_events').find({ operationId: 'JOB_SCREENING_OVERRIDDEN:op-override' }).toArray();
+    expect(overridden).toHaveLength(1);
+    expect(overridden[0]).toMatchObject({ type: 'JOB_SCREENING_OVERRIDDEN', staffOnly: true, jobId });
+    expect(overridden[0].message).toMatch(/^Accepted with screening override: /);
   });
 
   it('request-changes needs neither half', async () => {
