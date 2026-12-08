@@ -59,6 +59,8 @@ Any Administrator can tick **Override screening and accept anyway** in the Revie
 to accept regardless of screening; the job's history, activity and the customer's comment all read *Accepted*; the override is one staff-only activity entry, *Accepted with screening override: <the message it passed>*, naming who did it. Jobs already accepted or later are not re-checked and screening stays
 optional for them.
 
+**Acceptance record and kept sequence text.** Each acceptance from Submitted or Changes requested (override or not) freezes one `screening_acceptances` record: the Screen run and the KYC check the gate decided on, copied as values (status, verdict, dates, who ran them, the source job of a reused check, and the name, institute and email it covered), whether it was overridden, who accepted and which version. Refresh results never changes it, and re-accepting an already accepted job writes none. Each Screen also keeps the normalized text of every sequence it sent in `screening_run_sequences`, written apart from the run: a failure to keep it leaves the screen untouched and puts a note on the run (`sequenceTextNote`). Both are staff-only (`jobs:view-all`) and read through `jobScreeningAcceptances` and `screeningRunSequences`; the runs list never carries the text, and runs from before this change have none.
+
 **At deploy:** every job awaiting acceptance needs **KYC** pressed once (or the override), even if its old run's customer leg passed. Old runs' customer legs are not converted.
 
 ## KYC (customer screening)

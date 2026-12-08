@@ -12,6 +12,10 @@ import { kycCustomerEmail } from './job-kyc.util';
 import { JobKyc } from './kyc-check.model';
 import { JobAcceptanceScreening, JobScreeningFreshness, ScreeningRun } from './screening-run.model';
 import { ScreeningRunService } from './screening-run.service';
+import { ScreeningAcceptance } from './screening-acceptance.model';
+import { ScreeningAcceptanceService } from './screening-acceptance.service';
+import { ScreeningRunSequenceText } from './screening-run-sequence.model';
+import { ScreeningRunSequenceService } from './screening-run-sequence.service';
 
 /**
  * A job's screening history. Not a field on `Job`: `ownJobById` (customers) would reach it
@@ -23,7 +27,13 @@ import { ScreeningRunService } from './screening-run.service';
 @Resolver(() => ScreeningRun)
 @UseGuards(AuthRolesGuard)
 export class ScreeningRunResolver {
-  constructor(private readonly runs: ScreeningRunService, private readonly jobScreeningService: JobScreeningService, private readonly jobService: JobService) {}
+  constructor(
+    private readonly runs: ScreeningRunService,
+    private readonly jobScreeningService: JobScreeningService,
+    private readonly jobService: JobService,
+    private readonly acceptances: ScreeningAcceptanceService,
+    private readonly sequenceTexts: ScreeningRunSequenceService
+  ) {}
 
   @Query(() => [ScreeningRun], { description: "A job's biosecurity screening runs, newest first. Without the raw Aclid report and per-sequence details — read one run for those." })
   @RequirePermission(Permission.JobsViewAll)
@@ -35,6 +45,18 @@ export class ScreeningRunResolver {
   @RequirePermission(Permission.JobsViewAll)
   async screeningRun(@Args('id', { type: () => ID }) id: string): Promise<ScreeningRun | null> {
     return this.runs.findById(id);
+  }
+
+  @Query(() => [ScreeningRunSequenceText], { description: 'The text of every sequence one screening run sent, normalized as sent, in screened order. Runs from before this was kept return none.' })
+  @RequirePermission(Permission.JobsViewAll)
+  async screeningRunSequences(@Args('runId', { type: () => ID }) runId: string): Promise<ScreeningRunSequenceText[]> {
+    return this.sequenceTexts.findForRun(runId);
+  }
+
+  @Query(() => [ScreeningAcceptance], { description: 'What a job was accepted on, one frozen record per acceptance, newest first. jobs:view-all.' })
+  @RequirePermission(Permission.JobsViewAll)
+  async jobScreeningAcceptances(@Args('jobId', { type: () => ID }) jobId: string): Promise<ScreeningAcceptance[]> {
+    return this.acceptances.findForJob(jobId);
   }
 
   @Query(() => JobAcceptanceScreening, { description: 'Whether screening lets this job be accepted, and why not. State and message only, never results.' })

@@ -1,7 +1,8 @@
 import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
-import { Document } from 'mongoose';
+import mongoose, { Document } from 'mongoose';
 import { JobReviewDecision } from './dto/review-job.input';
 import { CustomerActionRequired, JobState } from './job.model';
+import type { AcceptanceSnapshot } from './screening-acceptance.util';
 
 export enum JobReviewCommandKind {
   REVIEW = 'REVIEW',
@@ -81,6 +82,14 @@ export class JobReviewOperation {
   screeningOverrideMessage?: string;
 
   /**
+   * ACCEPT from SUBMITTED or CHANGES_REQUESTED only: the gate and the run and KYC check it was decided on
+   * (`AcceptanceSnapshot`), persisted before the job write so a resumed operation writes the same acceptance
+   * record. Absent on a re-accept, on other decisions, and on operations journaled before the record existed.
+   */
+  @Prop({ type: mongoose.Schema.Types.Mixed, required: false })
+  screeningSnapshot?: AcceptanceSnapshot;
+
+  /**
    * The content version this command puts the graph back to, captured when the
    * command was journaled so a retry restores the same one.
    *
@@ -145,6 +154,9 @@ export class JobReviewOperation {
 
   @Prop({ type: Date, required: false })
   activityWrittenAt?: Date;
+
+  @Prop({ type: Date, required: false })
+  screeningAcceptanceWrittenAt?: Date;
 
   @Prop({ type: Date, required: false })
   completedAt?: Date;

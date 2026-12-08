@@ -120,6 +120,9 @@ const GATES: Row[] = [
   // KYC (biosecurity-evaluate-and-tweak): the customer's effective check, and running a fresh one.
   [ScreeningRunResolver, 'jobKyc', Permission.JobsViewAll],
   [ScreeningRunResolver, 'runJobKyc', Permission.JobsViewAll],
+  // The record of what a job was accepted on, and the text a Screen sent (biosecurity-evaluate-and-tweak A3).
+  [ScreeningRunResolver, 'jobScreeningAcceptances', Permission.JobsViewAll],
+  [ScreeningRunResolver, 'screeningRunSequences', Permission.JobsViewAll],
   // The merged jobs page. Deliberately the BASELINE permission: this one query
   // serves a client and a technician, and the scope is enforced inside the
   // resolver rather than by the gate. See JobResolver.jobsForViewer.

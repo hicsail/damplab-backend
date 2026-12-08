@@ -197,6 +197,8 @@ Biosecurity card, and the Review override.
 | `jobAcceptanceScreening(jobId)` | `jobs:view-all`: state and message only, never results |
 | `jobScreeningFreshness(jobId)` | `jobs:view-all`: whether flagged values changed since the newest completed screen, and when that screen started (biosecurity-evaluate-and-tweak) |
 | `jobKyc(jobId)` | `jobs:view-all`: the customer's effective KYC check (newest by owner email, any job) and its state (biosecurity-evaluate-and-tweak) |
+| `jobScreeningAcceptances(jobId)` | `jobs:view-all`: the frozen record of what each acceptance of the job was decided on (the Screen run, the KYC check and the details it covered, any override, who accepted), newest first (biosecurity-evaluate-and-tweak) |
+| `screeningRunSequences(runId)` | `jobs:view-all`: the normalized text of every sequence one Screen sent, in screened order; never part of the runs list (biosecurity-evaluate-and-tweak) |
 | `runJobKyc(jobId)` | `jobs:view-all`: posts one Aclid customer and writes one `kyc_checks` row; refuses CREATING and a job with no customer email. Never automatic. |
 | `startJobCustomerVerification` | `jobs:view-all` (was `jobs:view` + membership, 2026-11-02) |
 | `refreshJobAclidScreening` | `jobs:view-all` (was `jobs:view` + membership, 2026-11-02). Re-reads the job's Aclid screen when it has one, and the customer's effective KYC check when it is In progress or Needs review; refuses only when neither applies. Never starts a screen or posts a customer. |

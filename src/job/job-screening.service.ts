@@ -38,7 +38,9 @@ import { ActivityService } from '../activity/activity.service';
 import { ActivityEventType } from '../activity/activity-event.model';
 import { JobKyc, JobKycState, KycCheck } from './kyc-check.model';
 import { decideJobKycState, kycCustomerEmail, kycMessage, kycDetailsFingerprint } from './job-kyc.util';
-import { ACCEPTANCE_MESSAGES, decideAcceptanceScreening, isAcceptanceGatedState } from './screening-acceptance.util';
+import { ACCEPTANCE_MESSAGES, AcceptanceSnapshot, decideAcceptanceScreening, isAcceptanceGatedState, screenSnapshot } from './screening-acceptance.util';
+import type { ScreeningAcceptanceKyc } from './screening-acceptance.model';
+import { ScreeningRunSequenceService } from './screening-run-sequence.service';
 import { headerIndexesFor, readTableRecords, TABLE_FILE_MAX_BYTES, TableRecords } from '../workflow/utils/table-file';
 import { TABLE_UPLOAD_KEY_PREFIX } from '../workflow/utils/table-answers';
 import { fileRecord, flattenValues, hasParentSegment, isTableType, sampleSheetKeyOf } from '../workflow/utils/sample-sheet.util';
@@ -110,7 +112,8 @@ export class JobScreeningService {
     private readonly files: WorkflowParameterFilesService,
     private readonly screeningRuns: ScreeningRunService,
     private readonly kycChecks: KycCheckService,
-    private readonly activityService: ActivityService
+    private readonly activityService: ActivityService,
+    private readonly sequenceTexts: ScreeningRunSequenceService
   ) {}
 
   /**
@@ -183,23 +186,66 @@ export class JobScreeningService {
    * a check that cannot be made reads as NOT_PASSED, so the gate fails closed.
    */
   async acceptanceScreening(job: Job): Promise<JobAcceptanceScreening> {
+    return (await this.acceptanceSnapshot(job)).gate;
+  }
+
+  /**
+   * The gate and what it was decided on, from one set of reads: the newest run and the effective
+   * KYC check are read once, decided on, and copied. Refresh results updates both in place, so the
+   * acceptance record is taken from this, never from a second read. Never throws; fails closed with
+   * both halves null.
+   */
+  async acceptanceSnapshot(job: Job): Promise<AcceptanceSnapshot> {
     try {
       if (!isAcceptanceGatedState(job.state)) {
-        return decideAcceptanceScreening({ jobState: job.state, newestRun: null, currentFingerprints: { legacy: '', answers: '' }, kycState: JobKycState.NONE });
+        const gate = decideAcceptanceScreening({ jobState: job.state, newestRun: null, currentFingerprints: { legacy: '', answers: '' }, kycState: JobKycState.NONE });
+        return { gate, screen: null, kyc: null };
       }
       const newestRun = await this.screeningRuns.findNewestForJob(String(job._id));
       const currentFingerprints = await this.screeningFingerprints(job);
       const { state: kycState, check } = await this.effectiveKyc(job);
-      return decideAcceptanceScreening({ jobState: job.state, newestRun, currentFingerprints, kycState, kycStatus: check?.status ?? null });
+      const gate = decideAcceptanceScreening({ jobState: job.state, newestRun, currentFingerprints, kycState, kycStatus: check?.status ?? null });
+      return { gate, screen: newestRun ? screenSnapshot(newestRun) : null, kyc: check ? await this.kycSnapshot(job, kycState, check) : null };
     } catch (error) {
       // Fails closed: a check that cannot be made must not read as a pass.
       this.logger.error(`Could not check acceptance screening for job ${String(job?._id)}: ${messageOf(error)}`);
-      return {
+      const gate = {
         state: JobAcceptanceScreeningState.NOT_PASSED,
         message: ACCEPTANCE_MESSAGES.CHECK_FAILED,
         screenState: JobAcceptanceScreeningState.NOT_PASSED,
         screenMessage: ACCEPTANCE_MESSAGES.CHECK_FAILED
       };
+      return { gate, screen: null, kyc: null };
+    }
+  }
+
+  /** The check as the acceptance record keeps it, naming the source job when another job's check covers this customer. */
+  private async kycSnapshot(job: Job, state: JobKycState, check: KycCheck): Promise<ScreeningAcceptanceKyc> {
+    const fromJobId = String(check.jobId) === String(job._id) ? null : String(check.jobId);
+    return {
+      checkId: String(check._id),
+      state,
+      status: check.status,
+      verdict: check.verdict ?? null,
+      decisionStatus: check.decisionStatus ?? null,
+      startedAt: check.startedAt,
+      completedAt: check.completedAt ?? null,
+      triggeredBy: check.triggeredBy ?? null,
+      fromJobId,
+      fromJobName: fromJobId ? await this.sourceJobName(fromJobId) : null,
+      name: check.name ?? '',
+      company: check.company ?? '',
+      email: check.email ?? null
+    };
+  }
+
+  /** A name that cannot be read is null: it must not fail the gate. */
+  private async sourceJobName(jobId: string): Promise<string | null> {
+    try {
+      return (await this.jobService.findById(jobId))?.name ?? null;
+    } catch (error) {
+      this.logger.warn(`Could not read the name of job ${jobId} for an acceptance record: ${messageOf(error)}`);
+      return null;
     }
   }
 
@@ -449,6 +495,7 @@ export class JobScreeningService {
       sequenceCount: targets.length,
       skippedCount: collection.skippedCount
     });
+    await this.keepSequenceTexts(runId, jobId, targets);
 
     if (targets.length === 0) {
       let aclidRun: ScreeningRunAclidLeg | null = null;
@@ -945,6 +992,20 @@ export class JobScreeningService {
     } catch (error) {
       this.logger.error(`Could not open a screening run for job ${jobId}: ${messageOf(error)}`);
       return null;
+    }
+  }
+
+  /**
+   * Keep the text each sequence was screened as, apart from the run. Best-effort in its own try/catch:
+   * a failure is logged and noted on the run and never changes the screen's outcome.
+   */
+  private async keepSequenceTexts(runId: string | null, jobId: string, targets: Array<{ name: string; seq: string }>): Promise<void> {
+    if (!runId || targets.length === 0) return;
+    try {
+      await this.sequenceTexts.keep(runId, jobId, targets);
+    } catch (error) {
+      this.logger.error(`Could not keep the sequence text of screening run ${runId}: ${messageOf(error)}`);
+      await this.updateRun(runId, { sequenceTextNote: `Sequence text not kept: ${messageOf(error)}` });
     }
   }
 

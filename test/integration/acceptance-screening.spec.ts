@@ -184,6 +184,64 @@ describe('acceptance screening gate', () => {
     expect(overridden[0].message).toMatch(/^Accepted with screening override: /);
   });
 
+  it('accepting freezes a record staff can read, with values copied; a customer is refused (A3)', async () => {
+    const jobId = await submit();
+    await passKyc(jobId);
+    await F.reviewJob(ctx, 'staff', jobId, 'ACCEPT', 'op-record');
+    const query = `query ($jobId: ID!) { jobScreeningAcceptances(jobId: $jobId) {
+      id jobId operationId acceptedAt acceptedByName acceptedJobVersionNumber overridden gateState gateMessage
+      screen { runId status trigger sequenceCount triggeredBy }
+      kyc { checkId state status verdict fromJobId fromJobName name email triggeredBy }
+    } }`;
+    const records = (await gql(ctx, 'staff', query, { jobId })).jobScreeningAcceptances;
+    expect(records).toHaveLength(1);
+    expect(records[0]).toMatchObject({
+      jobId,
+      operationId: 'op-record',
+      overridden: false,
+      gateState: 'CLEAR',
+      gateMessage: null,
+      screen: { status: 'UNAVAILABLE', trigger: 'SUBMISSION', sequenceCount: 0 },
+      kyc: { state: 'CURRENT', status: 'PASSED', verdict: 'no_issues_found', fromJobId: null, triggeredBy: 'Seeded', email: 'client@bu.test' }
+    });
+    expect(records[0].acceptedAt).toEqual(expect.any(String));
+    expect(records[0].acceptedByName).toEqual(expect.any(String));
+
+    // Values are copied: a later change to the check leaves the record alone.
+    await db()
+      .collection('kyc_checks')
+      .updateMany({}, { $set: { status: 'FAILED', verdict: 'changed' } });
+    expect((await gql(ctx, 'staff', query, { jobId })).jobScreeningAcceptances[0].kyc).toMatchObject({ status: 'PASSED', verdict: 'no_issues_found' });
+
+    const refused = await gqlRaw(ctx, 'customer', query, { jobId });
+    expect(refused.errors?.[0]?.message).toMatch(/permission|role|forbidden/i);
+    expect(refused.data?.jobScreeningAcceptances ?? null).toBeNull();
+  });
+
+  it('an override accept records overridden; a later re-accept adds no record (A3)', async () => {
+    const jobId = await submit();
+    await db().collection('screening_runs').deleteMany({});
+    await gql(ctx, 'staff', `mutation ($input: ReviewJobInput!) { reviewJob(input: $input) { id state } }`, {
+      input: { operationId: 'op-ovr-rec', jobId, decision: 'ACCEPT', overrideScreening: true }
+    });
+    await F.reviewJob(ctx, 'staff', jobId, 'ACCEPT', 'op-ovr-again');
+    const records = (await gql(ctx, 'staff', `query ($jobId: ID!) { jobScreeningAcceptances(jobId: $jobId) { operationId overridden gateState screen { runId } kyc { checkId } } }`, { jobId }))
+      .jobScreeningAcceptances;
+    expect(records).toHaveLength(1);
+    expect(records[0]).toMatchObject({ operationId: 'op-ovr-rec', overridden: true, gateState: 'NOT_RUN', screen: null, kyc: null });
+  });
+
+  it('a screen keeps no sequence text for a job that flags none, and the query is staff-only (A3)', async () => {
+    const jobId = await submit();
+    const run = (await db()
+      .collection('screening_runs')
+      .findOne({ jobId: new mongoose.Types.ObjectId(jobId) }))!;
+    const query = `query ($runId: ID!) { screeningRunSequences(runId: $runId) { runId name sequence } }`;
+    expect((await gql(ctx, 'staff', query, { runId: String(run._id) })).screeningRunSequences).toEqual([]);
+    const refused = await gqlRaw(ctx, 'customer', query, { runId: String(run._id) });
+    expect(refused.errors?.[0]?.message).toMatch(/permission|role|forbidden/i);
+  });
+
   it('request-changes needs neither half', async () => {
     const jobId = await submit();
     const reviewed = await F.reviewJob(ctx, 'staff', jobId, 'REQUEST_EDITS', 'op-edits', 'Please revise the volumes.');

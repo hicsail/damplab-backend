@@ -53,6 +53,7 @@ function harness(
     screeningRuns: any;
     kycChecks: any;
     activityService: any;
+    sequenceTexts: any;
   }> = {}
 ): {
   service: JobScreeningService;
@@ -71,6 +72,7 @@ function harness(
   kycChecks: any;
   jobService: any;
   activityService: any;
+  sequenceTexts: any;
 } {
   const job = overrides.job === undefined ? ({ _id: 'job-1', workflows: [WORKFLOW_ID] } as unknown as Job) : (overrides.job as Job | null);
 
@@ -131,7 +133,21 @@ function harness(
 
   const activityService: any = overrides.activityService ?? { createEvent: jest.fn(async () => ({})) };
 
-  const service = new JobScreeningService(jobService, workflowService, workflowNodeService, dampLabServices, secureDnaService, aclidService, files, screeningRuns, kycChecks, activityService);
+  const sequenceTexts: any = overrides.sequenceTexts ?? { keep: jest.fn(async () => undefined) };
+
+  const service = new JobScreeningService(
+    jobService,
+    workflowService,
+    workflowNodeService,
+    dampLabServices,
+    secureDnaService,
+    aclidService,
+    files,
+    screeningRuns,
+    kycChecks,
+    activityService,
+    sequenceTexts
+  );
   return {
     service,
     job,
@@ -148,7 +164,8 @@ function harness(
     workflowService,
     kycChecks,
     jobService,
-    activityService
+    activityService,
+    sequenceTexts
   };
 }
 
@@ -1856,5 +1873,161 @@ describe('runKyc / jobKyc (biosecurity-evaluate-and-tweak behaviours 9–12)', (
     const h = harness(gibson, withJob());
     h.kycChecks.findNewestForEmail.mockResolvedValue({ _id: 'kyc-2', jobId: 'job-1', status: 'FAILED', startedAt: new Date(), completedAt: new Date(), detailsFingerprint: 'x' });
     await expect(h.service.jobKyc(h.job!)).resolves.toMatchObject({ state: JobKycState.NOT_PASSED, message: KYC_MESSAGES.NOT_PASSED, fromJobId: null, fromJobName: null });
+  });
+});
+
+describe('acceptanceSnapshot (biosecurity-evaluate-and-tweak A3)', () => {
+  const nodes = (value: string): Array<{ id: string; serviceName: string; formData: unknown }> => [{ id: 'n1', serviceName: GIBSON_ASSEMBLY_SERVICE_NAME, formData: [{ id: 'insert', value }] }];
+  const jobIn = (state: JobState): any => ({ _id: 'job-1', workflows: [WORKFLOW_ID], state, email: 'a@bu.edu', name: 'This order' });
+  const startedAt = new Date('2026-12-01T10:00:00Z');
+  const completedAt = new Date('2026-12-01T10:05:00Z');
+  const runFor = (fingerprint: string): any => ({
+    _id: 'run-9',
+    status: HomologyScreeningStatus.PASSED,
+    trigger: ScreeningRunTrigger.RERUN,
+    triggeredBy: 'Staff Person',
+    startedAt,
+    completedAt,
+    sequenceCount: 1,
+    fingerprint,
+    fingerprintVersion: 2,
+    unscreenedNotes: [],
+    aclid: { homologyStatus: HomologyScreeningStatus.PASSED }
+  });
+  const checkFor = (job: any, extra: Record<string, unknown> = {}): any => ({
+    _id: 'kyc-7',
+    jobId: 'job-1',
+    status: 'PASSED',
+    verdict: 'no_issues_found',
+    decisionStatus: 'approved',
+    triggeredBy: 'Kay',
+    startedAt,
+    completedAt,
+    name: 'Ada',
+    company: 'BU',
+    email: 'a@bu.edu',
+    detailsFingerprint: kycDetailsFingerprint(screeningCustomerDetails(job)),
+    ...extra
+  });
+  const cleared = async (check: (job: any) => any, state = JobState.SUBMITTED, jobOverrides: Record<string, unknown> = {}): Promise<ReturnType<typeof harness>> => {
+    const job = { ...jobIn(state), ...jobOverrides };
+    const probe = harness(nodes(DNA_A), { job });
+    const fingerprint = await probe.service.screeningFingerprint(probe.job!);
+    const kycChecks = { create: jest.fn(), update: jest.fn(), findNewestForEmail: jest.fn(async () => check(job)) };
+    return harness(nodes(DNA_A), { job, kycChecks, screeningRuns: { ...probe.screeningRuns, findNewestForJob: jest.fn(async () => runFor(fingerprint)) } });
+  };
+
+  it('decides the gate and records the run and the check from the same reads', async () => {
+    const h = await cleared((job) => checkFor(job));
+    const snapshot = await h.service.acceptanceSnapshot(h.job!);
+
+    expect(snapshot.gate).toEqual(await h.service.acceptanceScreening(h.job!));
+    expect(snapshot.gate.state).toBe(JobAcceptanceScreeningState.CLEAR);
+    expect(snapshot.screen).toEqual({ runId: 'run-9', status: 'PASSED', trigger: 'RERUN', startedAt, completedAt, sequenceCount: 1, triggeredBy: 'Staff Person' });
+    expect(snapshot.kyc).toEqual({
+      checkId: 'kyc-7',
+      state: JobKycState.CURRENT,
+      status: 'PASSED',
+      verdict: 'no_issues_found',
+      decisionStatus: 'approved',
+      startedAt,
+      completedAt,
+      triggeredBy: 'Kay',
+      fromJobId: null,
+      fromJobName: null,
+      name: 'Ada',
+      company: 'BU',
+      email: 'a@bu.edu'
+    });
+    // One pass: the snapshot's own call read the run and the check exactly once.
+    const one = await cleared((job) => checkFor(job));
+    await one.service.acceptanceSnapshot(one.job!);
+    expect(one.screeningRuns.findNewestForJob).toHaveBeenCalledTimes(1);
+    expect(one.kycChecks.findNewestForEmail).toHaveBeenCalledTimes(1);
+  });
+
+  it('a check from the customer’s other job records that job’s id and name', async () => {
+    const h = await cleared((job) => checkFor(job, { jobId: 'job-0' }));
+    h.jobService.findById.mockImplementation(async (id: string) => (id === 'job-0' ? { _id: 'job-0', name: 'First order' } : h.job));
+    const snapshot = await h.service.acceptanceSnapshot(h.job!);
+    expect(snapshot.kyc).toMatchObject({ fromJobId: 'job-0', fromJobName: 'First order' });
+  });
+
+  it('an unreadable source job leaves the name null and does not fail the gate', async () => {
+    const h = await cleared((job) => checkFor(job, { jobId: 'job-0' }));
+    h.jobService.findById.mockImplementation(async (id: string) => {
+      if (id === 'job-0') throw new Error('db down');
+      return h.job;
+    });
+    const snapshot = await h.service.acceptanceSnapshot(h.job!);
+    expect(snapshot.gate.state).toBe(JobAcceptanceScreeningState.CLEAR);
+    expect(snapshot.kyc).toMatchObject({ fromJobId: 'job-0', fromJobName: null });
+  });
+
+  it('records what it read when the gate refuses: no check yet', async () => {
+    const h = await cleared(() => null);
+    const snapshot = await h.service.acceptanceSnapshot(h.job!);
+    expect(snapshot.gate.state).toBe(JobAcceptanceScreeningState.NOT_PASSED);
+    expect(snapshot.screen).toMatchObject({ runId: 'run-9' });
+    expect(snapshot.kyc).toBeNull();
+  });
+
+  it('a job that is not gated reads nothing and snapshots nothing', async () => {
+    const h = harness(nodes(DNA_A), { job: jobIn(JobState.ACCEPTED) });
+    await expect(h.service.acceptanceSnapshot(h.job!)).resolves.toMatchObject({ gate: { state: JobAcceptanceScreeningState.NOT_REQUIRED }, screen: null, kyc: null });
+    expect(h.screeningRuns.findNewestForJob).not.toHaveBeenCalled();
+    expect(h.kycChecks.findNewestForEmail).not.toHaveBeenCalled();
+  });
+
+  it('fails closed with both halves null when a read fails', async () => {
+    const screeningRuns = { findNewestForJob: jest.fn(async () => Promise.reject(new Error('db down'))) };
+    const h = harness(nodes(DNA_A), { job: jobIn(JobState.SUBMITTED), screeningRuns });
+    await expect(h.service.acceptanceSnapshot(h.job!)).resolves.toEqual({
+      gate: {
+        state: JobAcceptanceScreeningState.NOT_PASSED,
+        message: ACCEPTANCE_MESSAGES.CHECK_FAILED,
+        screenState: JobAcceptanceScreeningState.NOT_PASSED,
+        screenMessage: ACCEPTANCE_MESSAGES.CHECK_FAILED
+      },
+      screen: null,
+      kyc: null
+    });
+  });
+});
+
+describe('the screened sequence text (biosecurity-evaluate-and-tweak A3)', () => {
+  const gibson = [{ id: 'n1', serviceName: GIBSON_ASSEMBLY_SERVICE_NAME, formData: [{ id: 'insert', value: DNA_A }] }];
+  const lastUpdate = (runs: any): any => runs.update.mock.calls[runs.update.mock.calls.length - 1][1];
+
+  it('keeps the text of every screened sequence, against the run, right after the sequence metadata', async () => {
+    const { service, sequenceTexts, screeningRuns } = harness(gibson, { screenSequences: jest.fn(async () => granted) });
+    await service.screenJob('job-1', 'user-1');
+    expect(sequenceTexts.keep).toHaveBeenCalledTimes(1);
+    expect(sequenceTexts.keep).toHaveBeenCalledWith('run-1', 'job-1', [expect.objectContaining({ name: `${WORKFLOW_ID}_n1_insert`, seq: DNA_A })]);
+    expect(screeningRuns.update.mock.calls[0][1]).toMatchObject({ sequenceCount: 1 });
+  });
+
+  it('a screen with no targets keeps nothing', async () => {
+    const { service, sequenceTexts } = harness([{ id: 'n1', serviceName: GIBSON_ASSEMBLY_SERVICE_NAME, formData: [{ id: 'insert', value: 'TBD later' }] }]);
+    await service.screenJob('job-1', 'user-1');
+    expect(sequenceTexts.keep).not.toHaveBeenCalled();
+  });
+
+  it('a failure to keep the text still yields the same completed screen, and the run says so', async () => {
+    const keep = jest.fn(async () => Promise.reject(new Error('disk full')));
+    const failing = harness(gibson, { screenSequences: jest.fn(async () => granted), sequenceTexts: { keep } });
+    const ok = harness(gibson, { screenSequences: jest.fn(async () => granted) });
+
+    const result = await failing.service.screenJob('job-1', 'user-1');
+    const reference = await ok.service.screenJob('job-1', 'user-1');
+
+    expect(keep).toHaveBeenCalledTimes(1);
+    expect(result.status).toBe(reference.status);
+    expect(result.status).not.toBe(HomologyScreeningStatus.UNAVAILABLE);
+    const closed = lastUpdate(failing.screeningRuns);
+    expect(closed.status).toBe(lastUpdate(ok.screeningRuns).status);
+    expect(closed.completedAt).toBeInstanceOf(Date);
+    expect(failing.screeningRuns.update.mock.calls.some((c: any[]) => c[1].sequenceTextNote === 'Sequence text not kept: disk full')).toBe(true);
+    expect(closed.detail ?? null).toBe(lastUpdate(ok.screeningRuns).detail ?? null);
   });
 });
