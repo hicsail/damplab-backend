@@ -15,7 +15,7 @@ import { ACLID_CUSTOMER_POLL_TIMEOUT_MS, ACLID_DETAILS_MAX_MATCHES_PER_REGION, A
  * is a verdict.
  *
  * Aclid authenticates with the raw API key in `Authorization` (no `Bearer`). The key comes from
- * the first non-empty of `ACLID_PROD_API_KEY`, `ACLID_TEST_API_KEY`, then legacy `ACLID_API_KEY`.
+ * the first non-empty of `ACLID_TEST_API_KEY`, then `ACLID_PROD_API_KEY`.
  * Customer screening goes through `POST /v2/customers` and
  * `GET /v2/customers/{requester_id}`. Hosted KYC remains for the customer page:
  * the verification URL is minted per screen by `createVerificationUrl`.
@@ -173,7 +173,7 @@ function remainingMs(deadline: number): number {
 }
 
 /** Key variables in precedence order: production wins, then the test key, then the legacy name. */
-export const ACLID_KEY_VARIABLES = ['ACLID_PROD_API_KEY', 'ACLID_TEST_API_KEY', 'ACLID_API_KEY'] as const;
+export const ACLID_KEY_VARIABLES = ['ACLID_TEST_API_KEY', 'ACLID_PROD_API_KEY'] as const;
 export type AclidKeyVariable = typeof ACLID_KEY_VARIABLES[number];
 
 /** The first non-empty (trimmed) Aclid key and the variable it came from, or null when none is set. */
