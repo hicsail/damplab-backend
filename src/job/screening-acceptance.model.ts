@@ -36,6 +36,14 @@ export class ScreeningAcceptanceScreen {
   @Field(() => Int)
   sequenceCount: number;
 
+  /**
+   * How many `unscreenedNotes` the run had. A zero-sequence run with notes blocked, so it is not
+   * "Nothing to screen". Records written before this field read 0.
+   */
+  @Prop({ type: Number, required: true, default: 0 })
+  @Field(() => Int, { description: 'How many unscreened notes the run had; a zero-sequence run with any blocked' })
+  unscreenedNoteCount: number;
+
   @Prop({ type: String, default: null })
   @Field(() => String, { nullable: true, description: 'Display name of who ran it; null for submission' })
   triggeredBy?: string | null;

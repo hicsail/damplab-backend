@@ -21,6 +21,7 @@ export function screenSnapshot(run: ScreeningRun): ScreeningAcceptanceScreen {
     startedAt: run.startedAt,
     completedAt: run.completedAt ?? null,
     sequenceCount: run.sequenceCount ?? 0,
+    unscreenedNoteCount: (run.unscreenedNotes ?? []).length,
     triggeredBy: run.triggeredBy ?? null
   };
 }

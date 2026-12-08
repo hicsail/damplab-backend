@@ -1612,7 +1612,7 @@ describe('JobReviewService screening override', () => {
 describe('JobReviewService acceptance record (biosecurity-evaluate-and-tweak A3)', () => {
   const accept = { jobId: JOB_ID, decision: JobReviewDecision.ACCEPT };
   const startedAt = new Date('2026-12-01T10:00:00Z');
-  const screen = { runId: 'run-9', status: 'PASSED', trigger: 'RERUN', startedAt, completedAt: startedAt, sequenceCount: 2, triggeredBy: 'Staff Person' };
+  const screen = { runId: 'run-9', status: 'PASSED', trigger: 'RERUN', startedAt, completedAt: startedAt, sequenceCount: 2, unscreenedNoteCount: 0, triggeredBy: 'Staff Person' };
   const kyc = {
     checkId: 'kyc-7',
     state: 'CURRENT',

@@ -1,6 +1,6 @@
 import { HomologyScreeningStatus, JobState } from './job.model';
 import { CustomerScreeningStatus, JobAcceptanceScreening, JobAcceptanceScreeningState as S } from './screening-run.model';
-import { ACCEPTANCE_MESSAGES, decideAcceptanceScreening } from './screening-acceptance.util';
+import { ACCEPTANCE_MESSAGES, decideAcceptanceScreening, screenSnapshot } from './screening-acceptance.util';
 import { JobKycState } from './kyc-check.model';
 import { KYC_MESSAGES, kycMessage } from './job-kyc.util';
 
@@ -120,5 +120,18 @@ describe('decideAcceptanceScreening', () => {
     expect(ACCEPTANCE_MESSAGES.NOT_RUN).toBe('This job has not been screened. Press Screen before accepting it.');
     expect(ACCEPTANCE_MESSAGES.STALE).toBe('Screened values changed after the last screen. Press Screen before accepting this job.');
     for (const text of Object.values(ACCEPTANCE_MESSAGES)) expect(text).not.toMatch(/[Rr]erun screening|[Rr]un screening|Customer screening/);
+  });
+});
+
+describe('screenSnapshot', () => {
+  const run: any = { ...clearRun, _id: 'run-1', status: HomologyScreeningStatus.UNAVAILABLE, sequenceCount: 0, trigger: 'RERUN', startedAt: new Date(), triggeredBy: 'Sam' };
+
+  it('copies how many notes the run could not screen, so the record reads a blocked zero-sequence run as the card does (F29)', () => {
+    expect(screenSnapshot({ ...run, unscreenedNotes: ["Could not read the job's sequences: boom", 'Plate: a.csv could not be read'] })).toMatchObject({ unscreenedNoteCount: 2 });
+  });
+
+  it('a run with no notes freezes 0, whether its notes are empty or missing (F29)', () => {
+    expect(screenSnapshot({ ...run, unscreenedNotes: [] })).toMatchObject({ unscreenedNoteCount: 0 });
+    expect(screenSnapshot({ ...run, unscreenedNotes: undefined })).toMatchObject({ unscreenedNoteCount: 0 });
   });
 });
