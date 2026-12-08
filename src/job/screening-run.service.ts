@@ -28,6 +28,7 @@ export interface ScreeningRunPatch {
   secureDna?: ScreeningRunSecureDnaLeg | null;
   customer?: ScreeningRunCustomerLeg | null;
   unscreenedNotes?: string[];
+  sequenceTextNote?: string | null;
 }
 
 /** Storage for `screening_runs`. Writes come from JobScreeningService; reads from ScreeningRunResolver. */

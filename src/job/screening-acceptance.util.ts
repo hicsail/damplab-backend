@@ -3,6 +3,27 @@ import { JobKycState } from './kyc-check.model';
 import { kycMessage } from './job-kyc.util';
 import { runFingerprintMatches, ScreeningFingerprints } from './screening-fingerprint.util';
 import { CustomerScreeningStatus, JobAcceptanceScreening, JobAcceptanceScreeningState, ScreeningRun } from './screening-run.model';
+import type { ScreeningAcceptanceKyc, ScreeningAcceptanceScreen } from './screening-acceptance.model';
+
+/** The gate's answer and the two reads it was decided on, taken in one pass. Either half is null when nothing was read. */
+export interface AcceptanceSnapshot {
+  gate: JobAcceptanceScreening;
+  screen: ScreeningAcceptanceScreen | null;
+  kyc: ScreeningAcceptanceKyc | null;
+}
+
+/** The run as the acceptance record keeps it: values, not a reference. */
+export function screenSnapshot(run: ScreeningRun): ScreeningAcceptanceScreen {
+  return {
+    runId: String(run._id),
+    status: run.status,
+    trigger: run.trigger,
+    startedAt: run.startedAt,
+    completedAt: run.completedAt ?? null,
+    sequenceCount: run.sequenceCount ?? 0,
+    triggeredBy: run.triggeredBy ?? null
+  };
+}
 
 /**
  * What the acceptance gate tells staff. The wording is a contract with the docs and the UI, and

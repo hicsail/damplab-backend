@@ -234,6 +234,10 @@ export class ScreeningRun {
   @Prop({ type: [String], default: [] })
   @Field(() => [String], { description: 'Flagged tables that could not be screened' })
   unscreenedNotes: string[];
+
+  @Prop({ type: String, default: null })
+  @Field(() => String, { nullable: true, description: 'Set when the text of the screened sequences could not be kept; the screen itself is unaffected' })
+  sequenceTextNote?: string | null;
 }
 
 /** Whether the job may be accepted, as far as screening is concerned. */
