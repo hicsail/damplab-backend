@@ -1,4 +1,5 @@
 import { HomologyScreeningStatus, JobState } from './job.model';
+import { runFingerprintMatches, ScreeningFingerprints } from './screening-fingerprint.util';
 import { CustomerScreeningStatus, JobAcceptanceScreening, JobAcceptanceScreeningState, ScreeningRun } from './screening-run.model';
 
 /**
@@ -34,7 +35,7 @@ export function isAcceptanceGatedState(state: JobState): boolean {
 export interface AcceptanceDecisionInput {
   jobState: JobState;
   newestRun: ScreeningRun | null;
-  currentFingerprint: string;
+  currentFingerprints: ScreeningFingerprints;
 }
 
 type Blocked = { state: JobAcceptanceScreeningState; message: string };
@@ -47,11 +48,11 @@ export function decideAcceptanceScreening(input: AcceptanceDecisionInput): JobAc
   return blocked;
 }
 
-function firstBlock({ newestRun: run, currentFingerprint }: AcceptanceDecisionInput): Blocked | null {
+function firstBlock({ newestRun: run, currentFingerprints }: AcceptanceDecisionInput): Blocked | null {
   const S = JobAcceptanceScreeningState;
   if (!run) return { state: S.NOT_RUN, message: ACCEPTANCE_MESSAGES.NOT_RUN };
   if (!run.completedAt) return { state: S.IN_PROGRESS, message: ACCEPTANCE_MESSAGES.RUN_IN_PROGRESS };
-  if (!run.fingerprint || run.fingerprint !== currentFingerprint) return { state: S.STALE, message: ACCEPTANCE_MESSAGES.STALE };
+  if (!runFingerprintMatches(run, currentFingerprints)) return { state: S.STALE, message: ACCEPTANCE_MESSAGES.STALE };
   if ((run.unscreenedNotes ?? []).length > 0) return { state: S.NOT_PASSED, message: ACCEPTANCE_MESSAGES.UNSCREENED };
   if (run.status === HomologyScreeningStatus.FAILED) return { state: S.NOT_PASSED, message: ACCEPTANCE_MESSAGES.HOMOLOGY_FAILED };
 

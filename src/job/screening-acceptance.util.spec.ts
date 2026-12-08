@@ -7,13 +7,14 @@ const clearRun: any = {
   completedAt: new Date(),
   sequenceCount: 2,
   fingerprint: 'fp',
+  fingerprintVersion: 2,
   unscreenedNotes: [],
   customer: { status: CustomerScreeningStatus.NOT_AVAILABLE },
   aclid: { homologyStatus: HomologyScreeningStatus.PASSED }
 };
 
 const decide = (run: any, over: Record<string, unknown> = {}): JobAcceptanceScreening =>
-  decideAcceptanceScreening({ jobState: JobState.SUBMITTED, newestRun: run, currentFingerprint: 'fp', ...over } as any);
+  decideAcceptanceScreening({ jobState: JobState.SUBMITTED, newestRun: run, currentFingerprints: { legacy: 'legacy-fp', answers: 'fp' }, ...over } as any);
 
 const expectDecision = (run: any, state: S, message: keyof typeof ACCEPTANCE_MESSAGES | null, over: Record<string, unknown> = {}): void => {
   const result = decide(run, over);
@@ -38,8 +39,14 @@ describe('decideAcceptanceScreening', () => {
   it('NOT_RUN with no run', () => expectDecision(null, S.NOT_RUN, 'NOT_RUN'));
   it('IN_PROGRESS while the run is open', () => expectDecision({ ...clearRun, completedAt: null }, S.IN_PROGRESS, 'RUN_IN_PROGRESS'));
   it('STALE with no fingerprint on the run', () => expectDecision({ ...clearRun, fingerprint: null }, S.STALE, 'STALE'));
-  it('STALE when the fingerprint differs', () => expectDecision(clearRun, S.STALE, 'STALE', { currentFingerprint: 'other' }));
-  it('stale outranks a failed result', () => expectDecision({ ...clearRun, status: HomologyScreeningStatus.FAILED }, S.STALE, 'STALE', { currentFingerprint: 'other' }));
+  it('compares a run from before this change with the legacy fingerprint (behaviour 6)', () => {
+    expectDecision({ ...clearRun, fingerprintVersion: undefined, fingerprint: 'legacy-fp' }, S.CLEAR, null);
+    expectDecision({ ...clearRun, fingerprintVersion: undefined, fingerprint: 'fp' }, S.STALE, 'STALE');
+  });
+
+  it('STALE when the fingerprint differs', () => expectDecision(clearRun, S.STALE, 'STALE', { currentFingerprints: { legacy: 'legacy-fp', answers: 'other' } }));
+  it('stale outranks a failed result', () =>
+    expectDecision({ ...clearRun, status: HomologyScreeningStatus.FAILED }, S.STALE, 'STALE', { currentFingerprints: { legacy: 'legacy-fp', answers: 'other' } }));
 
   const nothing = { status: HomologyScreeningStatus.UNAVAILABLE, sequenceCount: 0, customer: { status: CustomerScreeningStatus.NOT_RUN } };
   it('zero sequences clears', () => expectDecision({ ...clearRun, ...nothing }, S.CLEAR, null));

@@ -1,4 +1,5 @@
 import { NotFoundException } from '@nestjs/common';
+import { JobState } from './job.model';
 import { ScreeningRunResolver } from './screening-run.resolver';
 
 const JOB = '65a1b2c3d4e5f60718293a4b';
@@ -37,5 +38,18 @@ describe('ScreeningRunResolver.jobAcceptanceScreening (aclid-customer-screening 
     const { resolver, jobScreening } = build(null);
     await expect(resolver.jobAcceptanceScreening(JOB)).rejects.toBeInstanceOf(NotFoundException);
     expect(jobScreening.acceptanceScreening).not.toHaveBeenCalled();
+  });
+});
+
+describe('jobScreeningFreshness (biosecurity-evaluate-and-tweak behaviour 7)', () => {
+  it('answers for the job, and 404s a missing one', async () => {
+    const freshness = { changedSinceLastScreen: true, lastScreenedAt: new Date('2026-12-01T15:00:00Z') };
+    const jobScreening: any = { screeningFreshness: jest.fn(async () => freshness) };
+    const job = { _id: 'job-1', state: JobState.SUBMITTED };
+    const resolver = new ScreeningRunResolver({} as any, jobScreening, { findById: jest.fn(async () => job) } as any);
+    await expect(resolver.jobScreeningFreshness('job-1')).resolves.toBe(freshness);
+    expect(jobScreening.screeningFreshness).toHaveBeenCalledWith(job);
+    const missing = new ScreeningRunResolver({} as any, jobScreening, { findById: jest.fn(async () => null) } as any);
+    await expect(missing.jobScreeningFreshness('nope')).rejects.toBeInstanceOf(NotFoundException);
   });
 });

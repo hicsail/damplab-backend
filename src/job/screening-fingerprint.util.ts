@@ -56,11 +56,36 @@ export function normalizeScreeningFields(fields: unknown): string[] {
   ].sort();
 }
 
-export function computeScreeningFingerprint(answers: FlaggedAnswer[], customer: ScreeningCustomerDetails): string {
+/** The fingerprint scheme a new run is stored with: 2 covers the flagged answers only; a run without a version covers answers plus customer details. */
+export const SCREENING_FINGERPRINT_VERSION = 2;
+
+export interface ScreeningFingerprints {
+  /** Answers plus customer details: what runs from before version 2 stored. */
+  legacy: string;
+  /** Answers only: what version-2 runs store. */
+  answers: string;
+}
+
+/** The sorted, normalized answer list both fingerprints hash. */
+function canonicalAnswers(answers: FlaggedAnswer[]): Array<{ nodeId: string; paramId: string; values: unknown[]; screeningFields: string[] }> {
   const sorted = [...answers].sort((a, b) => (a.nodeId < b.nodeId ? -1 : a.nodeId > b.nodeId ? 1 : a.paramId < b.paramId ? -1 : a.paramId > b.paramId ? 1 : 0));
-  const canonical = JSON.stringify({
-    answers: sorted.map(({ nodeId, paramId, values, screeningFields }) => ({ nodeId, paramId, values, screeningFields: normalizeScreeningFields(screeningFields) })),
-    customer: { name: customer.name, company: customer.company, email: customer.email }
-  });
-  return createHash('sha256').update(canonical).digest('hex');
+  return sorted.map(({ nodeId, paramId, values, screeningFields }) => ({ nodeId, paramId, values, screeningFields: normalizeScreeningFields(screeningFields) }));
+}
+
+const sha256 = (canonical: string): string => createHash('sha256').update(canonical).digest('hex');
+
+/** Legacy (version-less) fingerprint: answers plus customer details. Kept byte-identical so older runs still compare. */
+export function computeScreeningFingerprint(answers: FlaggedAnswer[], customer: ScreeningCustomerDetails): string {
+  return sha256(JSON.stringify({ answers: canonicalAnswers(answers), customer: { name: customer.name, company: customer.company, email: customer.email } }));
+}
+
+/** Version-2 fingerprint: the flagged answers alone, so a customer-detail edit is not a change. */
+export function computeAnswersFingerprint(answers: FlaggedAnswer[]): string {
+  return sha256(JSON.stringify({ answers: canonicalAnswers(answers) }));
+}
+
+/** Whether a stored run still matches the job: a version-2 run against the answers fingerprint, any older run against the legacy one. */
+export function runFingerprintMatches(run: { fingerprint?: string | null; fingerprintVersion?: number | null }, current: ScreeningFingerprints): boolean {
+  if (!run.fingerprint) return false;
+  return run.fingerprint === (run.fingerprintVersion === SCREENING_FINGERPRINT_VERSION ? current.answers : current.legacy);
 }

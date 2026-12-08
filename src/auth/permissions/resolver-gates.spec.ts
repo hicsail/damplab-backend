@@ -115,6 +115,8 @@ const GATES: Row[] = [
   [ScreeningRunResolver, 'screeningRun', Permission.JobsViewAll],
   // State and message only, never results.
   [ScreeningRunResolver, 'jobAcceptanceScreening', Permission.JobsViewAll],
+  // Whether screened values changed since the newest completed screen (biosecurity-evaluate-and-tweak).
+  [ScreeningRunResolver, 'jobScreeningFreshness', Permission.JobsViewAll],
   // The merged jobs page. Deliberately the BASELINE permission: this one query
   // serves a client and a technician, and the scope is enforced inside the
   // resolver rather than by the gate. See JobResolver.jobsForViewer.

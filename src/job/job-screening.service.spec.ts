@@ -933,7 +933,7 @@ describe('screening runs (biosecurity-update behaviour 6)', () => {
     expect(closing(screeningRuns).aclid).toMatchObject({ homologyStatus: 'IN_PROGRESS', detail: expect.stringContaining('could not be read') });
     expect(lastCall(setAclidScreening)).toMatchObject({ homologyStatus: HomologyScreeningStatus.IN_PROGRESS });
     const finished = { ...(closing(screeningRuns) as any), completedAt: new Date(), fingerprint: 'fp' };
-    expect(decideAcceptanceScreening({ jobState: JobState.SUBMITTED, newestRun: finished, currentFingerprint: 'fp' } as any).state).not.toBe('CLEAR');
+    expect(decideAcceptanceScreening({ jobState: JobState.SUBMITTED, newestRun: finished, currentFingerprints: { legacy: 'fp', answers: 'fp' } } as any).state).not.toBe('CLEAR');
     if (mode === 'aclid') expect(screenSequences).not.toHaveBeenCalled();
     else expect(screenSequences).toHaveBeenCalled();
   });
@@ -1250,6 +1250,17 @@ describe('screeningFingerprint', () => {
     expect(await before.service.screeningFingerprint(before.job!)).not.toBe(await flagged.service.screeningFingerprint(flagged.job!));
   });
 
+  it('does not change when the customer details change; the legacy fingerprint does (behaviour 6)', async () => {
+    const gib = [{ id: 'n1', serviceName: GIBSON_ASSEMBLY_SERVICE_NAME, formData: [{ id: 'insert', value: DNA_A }] }];
+    const a = harness(gib, { job: { _id: 'job-1', workflows: [WORKFLOW_ID], clientDisplayName: 'Ada', institute: 'BU', email: 'a@bu.edu' } as unknown as Partial<Job> });
+    const b = harness(gib, { job: { _id: 'job-1', workflows: [WORKFLOW_ID], clientDisplayName: 'Ada L', institute: 'MIT', email: 'ada@mit.edu' } as unknown as Partial<Job> });
+    expect(await a.service.screeningFingerprint(a.job!)).toBe(await b.service.screeningFingerprint(b.job!));
+    const [fa, fb] = [await a.service.screeningFingerprints(a.job!), await b.service.screeningFingerprints(b.job!)];
+    expect(fa.answers).toBe(fb.answers);
+    expect(fa.legacy).not.toBe(fb.legacy);
+    expect(fa.answers).toBe(await a.service.screeningFingerprint(a.job!));
+  });
+
   describe('screening columns of a flagged Table (I1)', () => {
     const value = JSON.stringify({ filename: 'plate.csv', key: 'workflow-parameters/user-1/abc-plate.csv' });
     const withFields = (screeningFields: string[]): ReturnType<typeof harness> =>
@@ -1458,6 +1469,7 @@ describe('customer leg (aclid-customer-screening)', () => {
     const h = harness(gibson, { screenSequences: jest.fn(async () => granted) });
     await h.service.screenJob('job-1', 'user-1');
     expect(h.screeningRuns.create.mock.calls[0][0].fingerprint).toBe(await h.service.screeningFingerprint(h.job!));
+    expect(h.screeningRuns.create.mock.calls[0][0].fingerprintVersion).toBe(2);
   });
 
   it('a value edited while the run is in flight leaves the opening fingerprint', async () => {
@@ -1544,6 +1556,7 @@ describe('acceptanceScreening', () => {
     completedAt: new Date(),
     sequenceCount: 1,
     fingerprint,
+    fingerprintVersion: 2,
     unscreenedNotes: [],
     customer: { status: CustomerScreeningStatus.NOT_AVAILABLE },
     aclid: { homologyStatus: HomologyScreeningStatus.PASSED }
@@ -1577,6 +1590,50 @@ describe('acceptanceScreening', () => {
     const edited = harness(nodes(DNA_B), { job: jobIn(JobState.SUBMITTED), screeningRuns: withNewest(before.screeningRuns, runFor(fingerprint)) });
 
     await expect(edited.service.acceptanceScreening(edited.job!)).resolves.toEqual({ state: JobAcceptanceScreeningState.STALE, message: ACCEPTANCE_MESSAGES.STALE });
+  });
+
+  it('a run from before this change is compared with the legacy fingerprint (behaviour 6)', async () => {
+    const probe = harness(nodes(DNA_A), { job: jobIn(JobState.SUBMITTED) });
+    const { legacy } = await probe.service.screeningFingerprints(probe.job!);
+    const h = harness(nodes(DNA_A), { job: jobIn(JobState.SUBMITTED), screeningRuns: withNewest(probe.screeningRuns, { ...runFor(legacy), fingerprintVersion: undefined }) });
+    await expect(h.service.acceptanceScreening(h.job!)).resolves.toMatchObject({ state: JobAcceptanceScreeningState.CLEAR });
+  });
+});
+
+describe('screeningFreshness (biosecurity-evaluate-and-tweak behaviour 7)', () => {
+  const nodes = (value: string): Array<{ id: string; serviceName: string; formData: unknown }> => [{ id: 'n1', serviceName: GIBSON_ASSEMBLY_SERVICE_NAME, formData: [{ id: 'insert', value }] }];
+  const jobIn = (state: JobState): Partial<Job> => ({ _id: 'job-1', workflows: [WORKFLOW_ID], state } as unknown as Partial<Job>);
+  const startedAt = new Date('2026-12-01T15:00:00Z');
+  const withCompleted = (run: unknown): any => ({ findNewestCompletedForJob: jest.fn(async () => run) });
+
+  it('reads unchanged when the newest completed run matches, with its start time', async () => {
+    const probe = harness(nodes(DNA_A), { job: jobIn(JobState.ACCEPTED) });
+    const answers = await probe.service.screeningFingerprint(probe.job!);
+    const h = harness(nodes(DNA_A), { job: jobIn(JobState.ACCEPTED), screeningRuns: withCompleted({ fingerprint: answers, fingerprintVersion: 2, startedAt, completedAt: new Date() }) });
+    await expect(h.service.screeningFreshness(h.job!)).resolves.toEqual({ changedSinceLastScreen: false, lastScreenedAt: startedAt });
+    expect(h.screeningRuns.findNewestCompletedForJob).toHaveBeenCalledWith('job-1');
+  });
+
+  it('reads changed after a flagged value is edited, accepted and later jobs included (behaviour 8)', async () => {
+    const before = harness(nodes(DNA_A), { job: jobIn(JobState.COMPLETE) });
+    const answers = await before.service.screeningFingerprint(before.job!);
+    const after = harness(nodes(DNA_B), { job: jobIn(JobState.COMPLETE), screeningRuns: withCompleted({ fingerprint: answers, fingerprintVersion: 2, startedAt, completedAt: new Date() }) });
+    await expect(after.service.screeningFreshness(after.job!)).resolves.toEqual({ changedSinceLastScreen: true, lastScreenedAt: startedAt });
+  });
+
+  it('false with no completed run, and for a job in CREATING without a read', async () => {
+    const none = harness(nodes(DNA_A), { job: jobIn(JobState.SUBMITTED), screeningRuns: withCompleted(null) });
+    await expect(none.service.screeningFreshness(none.job!)).resolves.toEqual({ changedSinceLastScreen: false, lastScreenedAt: null });
+    const creating = harness(nodes(DNA_A), { job: jobIn(JobState.CREATING), screeningRuns: withCompleted({ fingerprint: 'x', fingerprintVersion: 2, startedAt }) });
+    await expect(creating.service.screeningFreshness(creating.job!)).resolves.toEqual({ changedSinceLastScreen: false, lastScreenedAt: null });
+    expect(creating.screeningRuns.findNewestCompletedForJob).not.toHaveBeenCalled();
+  });
+
+  it('a legacy run on an unchanged job does not read as changed (Review Focus 4)', async () => {
+    const probe = harness(nodes(DNA_A), { job: jobIn(JobState.SUBMITTED) });
+    const { legacy } = await probe.service.screeningFingerprints(probe.job!);
+    const h = harness(nodes(DNA_A), { job: jobIn(JobState.SUBMITTED), screeningRuns: withCompleted({ fingerprint: legacy, startedAt, completedAt: new Date() }) });
+    await expect(h.service.screeningFreshness(h.job!)).resolves.toMatchObject({ changedSinceLastScreen: false });
   });
 });
 

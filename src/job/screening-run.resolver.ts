@@ -5,7 +5,7 @@ import { RequirePermission } from '../auth/permissions/permissions.decorator';
 import { Permission } from '../auth/permissions/permission.enum';
 import { JobScreeningService } from './job-screening.service';
 import { JobService } from './job.service';
-import { JobAcceptanceScreening, ScreeningRun } from './screening-run.model';
+import { JobAcceptanceScreening, JobScreeningFreshness, ScreeningRun } from './screening-run.model';
 import { ScreeningRunService } from './screening-run.service';
 
 /**
@@ -38,5 +38,13 @@ export class ScreeningRunResolver {
     const job = await this.jobService.findById(jobId);
     if (!job) throw new NotFoundException(`Job with ID ${jobId} not found`);
     return this.jobScreeningService.acceptanceScreening(job);
+  }
+
+  @Query(() => JobScreeningFreshness, { description: 'Whether flagged values changed since the newest completed screen. jobs:view-all.' })
+  @RequirePermission(Permission.JobsViewAll)
+  async jobScreeningFreshness(@Args('jobId', { type: () => ID }) jobId: string): Promise<JobScreeningFreshness> {
+    const job = await this.jobService.findById(jobId);
+    if (!job) throw new NotFoundException(`Job with ID ${jobId} not found`);
+    return this.jobScreeningService.screeningFreshness(job);
   }
 }

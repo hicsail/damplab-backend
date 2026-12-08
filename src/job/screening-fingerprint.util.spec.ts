@@ -1,5 +1,5 @@
 import { TABLE_PARAM_TYPE } from '../workflow/utils/sample-sheet.util';
-import { computeScreeningFingerprint, FlaggedAnswer, flaggedAnswerValue, screeningCustomerDetails } from './screening-fingerprint.util';
+import { computeAnswersFingerprint, computeScreeningFingerprint, FlaggedAnswer, flaggedAnswerValue, runFingerprintMatches, screeningCustomerDetails } from './screening-fingerprint.util';
 
 const customer = { name: 'Ada', company: 'BU', email: 'a@bu.edu' };
 const insert: FlaggedAnswer = { nodeId: 'n1', paramId: 'insert', values: ['ATGC'] };
@@ -51,5 +51,30 @@ describe('screening fingerprint', () => {
     expect(screeningCustomerDetails({ clientDisplayName: ' ', username: 'u', email: 'e@x', institute: 'BU' }).name).toBe('u');
     expect(screeningCustomerDetails({ username: '', email: 'e@x', institute: 'BU' }).name).toBe('e@x');
     expect(screeningCustomerDetails({ email: 'e@x', institute: ' BU ' })).toEqual({ name: 'e@x', company: 'BU', email: 'e@x' });
+  });
+});
+
+describe('fingerprint versions (biosecurity-evaluate-and-tweak behaviour 6)', () => {
+  const answers = [{ nodeId: 'n1', paramId: 'insert', values: ['ATGC'] }];
+  const ada = { name: 'Ada', company: 'BU', email: 'a@bu.edu' };
+
+  it('keeps the legacy fingerprint byte for byte', () => {
+    expect(computeScreeningFingerprint(answers, ada)).toBe('50ba5c78f73e486f54f85e12706711af9c8513b5c8779ded4e4ae6895715e900');
+  });
+
+  it('the answers fingerprint changes with the answers and differs from the legacy one', () => {
+    expect(computeAnswersFingerprint(answers)).not.toBe(computeScreeningFingerprint(answers, ada));
+    expect(computeAnswersFingerprint([{ ...answers[0], values: ['ATGG'] }])).not.toBe(computeAnswersFingerprint(answers));
+    expect(computeAnswersFingerprint([{ nodeId: 'n2', paramId: 'b', values: ['x'] }, ...answers])).toBe(computeAnswersFingerprint([...answers, { nodeId: 'n2', paramId: 'b', values: ['x'] }]));
+  });
+
+  it('compares a version-2 run with the answers fingerprint and any older run with the legacy one', () => {
+    const current = { legacy: 'L', answers: 'A' };
+    expect(runFingerprintMatches({ fingerprint: 'A', fingerprintVersion: 2 }, current)).toBe(true);
+    expect(runFingerprintMatches({ fingerprint: 'L', fingerprintVersion: 2 }, current)).toBe(false);
+    expect(runFingerprintMatches({ fingerprint: 'L' }, current)).toBe(true);
+    expect(runFingerprintMatches({ fingerprint: 'L', fingerprintVersion: null }, current)).toBe(true);
+    expect(runFingerprintMatches({ fingerprint: 'A' }, current)).toBe(false);
+    expect(runFingerprintMatches({ fingerprint: null, fingerprintVersion: 2 }, current)).toBe(false);
   });
 });

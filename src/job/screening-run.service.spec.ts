@@ -37,7 +37,8 @@ describe('ScreeningRunService', () => {
       sequenceCount: 0,
       skippedCount: 0,
       sequences: [],
-      fingerprint: null
+      fingerprint: null,
+      fingerprintVersion: null
     });
     expect(id).toBe(RUN);
     expect(model.create.mock.calls[0][0]).toMatchObject({ trigger: 'RERUN', triggeredBy: 'staff@bu.edu' });
@@ -85,6 +86,22 @@ describe('ScreeningRunService', () => {
   it('findNewestForJob returns null for an invalid id, without a query', async () => {
     const model = fakeModel();
     await expect(new ScreeningRunService(model).findNewestForJob('nope')).resolves.toBeNull();
+    expect(model.findOne).not.toHaveBeenCalled();
+  });
+
+  it('findNewestCompletedForJob reads the newest completed run, without the raw reports', async () => {
+    const model = fakeModel();
+    const q = chain({ _id: RUN });
+    model.findOne = jest.fn(() => q);
+    await expect(new ScreeningRunService(model).findNewestCompletedForJob(JOB)).resolves.toEqual({ _id: RUN });
+    expect(model.findOne).toHaveBeenCalledWith({ jobId: JOB, completedAt: { $ne: null } });
+    expect(q.select).toHaveBeenCalledWith({ 'aclid.raw': 0, 'aclid.details': 0, 'customer.raw': 0 });
+    expect(q.sort).toHaveBeenCalledWith({ startedAt: -1 });
+  });
+
+  it('findNewestCompletedForJob returns null for an invalid id, without a query', async () => {
+    const model = fakeModel();
+    await expect(new ScreeningRunService(model).findNewestCompletedForJob('nope')).resolves.toBeNull();
     expect(model.findOne).not.toHaveBeenCalled();
   });
 

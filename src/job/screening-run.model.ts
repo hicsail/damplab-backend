@@ -227,6 +227,10 @@ export class ScreeningRun {
   @Field(() => String, { nullable: true, description: 'Hash of the screened inputs at the run’s start; a changed job reads STALE' })
   fingerprint?: string | null;
 
+  @Prop({ type: Number, default: null })
+  @Field(() => Int, { nullable: true, description: '2: answers only; absent: legacy (answers plus customer details)' })
+  fingerprintVersion?: number | null;
+
   @Prop({ type: [String], default: [] })
   @Field(() => [String], { description: 'Flagged tables that could not be screened' })
   unscreenedNotes: string[];
@@ -250,6 +254,15 @@ export class JobAcceptanceScreening {
 
   @Field(() => String, { nullable: true })
   message?: string | null;
+}
+
+@ObjectType({ description: 'Whether screened values changed since the newest completed screen' })
+export class JobScreeningFreshness {
+  @Field(() => Boolean)
+  changedSinceLastScreen: boolean;
+
+  @Field(() => Date, { nullable: true })
+  lastScreenedAt: Date | null;
 }
 
 export type ScreeningRunDocument = ScreeningRun & Document;

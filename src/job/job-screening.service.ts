@@ -1,6 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import mongoose from 'mongoose';
-import { AclidScreening, HomologyScreening, HomologyScreeningStatus, Job } from './job.model';
+import { AclidScreening, HomologyScreening, HomologyScreeningStatus, Job, JobState } from './job.model';
 import { JobService } from './job.service';
 import { WorkflowService } from '../workflow/workflow.service';
 import { WorkflowNodeService } from '../workflow/services/node.service';
@@ -24,13 +24,31 @@ import {
 import { getMultiValueParamIds } from '../workflow/utils/form-data.util';
 import { WorkflowParameterFilesService } from '../workflow/services/workflow-parameter-files.service';
 import { ScreeningRunPatch, ScreeningRunService } from './screening-run.service';
-import { CustomerScreeningStatus, JobAcceptanceScreening, JobAcceptanceScreeningState, ScreeningRunAclidLeg, ScreeningRunCustomerLeg, ScreeningRunTrigger } from './screening-run.model';
+import {
+  CustomerScreeningStatus,
+  JobAcceptanceScreening,
+  JobAcceptanceScreeningState,
+  JobScreeningFreshness,
+  ScreeningRunAclidLeg,
+  ScreeningRunCustomerLeg,
+  ScreeningRunTrigger
+} from './screening-run.model';
 import { fitAclidLeg } from './screening-run.util';
 import { ACCEPTANCE_MESSAGES, decideAcceptanceScreening, isAcceptanceGatedState } from './screening-acceptance.util';
 import { headerIndexesFor, readTableRecords, TABLE_FILE_MAX_BYTES, TableRecords } from '../workflow/utils/table-file';
 import { TABLE_UPLOAD_KEY_PREFIX } from '../workflow/utils/table-answers';
 import { fileRecord, flattenValues, hasParentSegment, isTableType, sampleSheetKeyOf } from '../workflow/utils/sample-sheet.util';
-import { computeScreeningFingerprint, FlaggedAnswer, flaggedAnswerValue, normalizeScreeningFields, screeningCustomerDetails } from './screening-fingerprint.util';
+import {
+  computeAnswersFingerprint,
+  computeScreeningFingerprint,
+  FlaggedAnswer,
+  flaggedAnswerValue,
+  normalizeScreeningFields,
+  runFingerprintMatches,
+  SCREENING_FINGERPRINT_VERSION,
+  ScreeningFingerprints,
+  screeningCustomerDetails
+} from './screening-fingerprint.util';
 import {
   FlaggedParam,
   isScreenedParameter,
@@ -159,10 +177,10 @@ export class JobScreeningService {
    */
   async acceptanceScreening(job: Job): Promise<JobAcceptanceScreening> {
     try {
-      if (!isAcceptanceGatedState(job.state)) return decideAcceptanceScreening({ jobState: job.state, newestRun: null, currentFingerprint: '' });
+      if (!isAcceptanceGatedState(job.state)) return decideAcceptanceScreening({ jobState: job.state, newestRun: null, currentFingerprints: { legacy: '', answers: '' } });
       const newestRun = await this.screeningRuns.findNewestForJob(String(job._id));
-      const currentFingerprint = await this.screeningFingerprint(job);
-      return decideAcceptanceScreening({ jobState: job.state, newestRun, currentFingerprint });
+      const currentFingerprints = await this.screeningFingerprints(job);
+      return decideAcceptanceScreening({ jobState: job.state, newestRun, currentFingerprints });
     } catch (error) {
       // Fails closed: a check that cannot be made must not read as a pass.
       this.logger.error(`Could not check acceptance screening for job ${String(job?._id)}: ${messageOf(error)}`);
@@ -170,19 +188,42 @@ export class JobScreeningService {
     }
   }
 
-  /**
-   * A fingerprint of what a screen would cover: every flagged answer that has a value, and the
-   * customer details sent to Aclid. A table is fingerprinted by file key and name, never read,
-   * plus its screening columns: adding one changes what a screen sends.
-   * A thrown read propagates; callers decide.
-   */
-  async screeningFingerprint(job: Job): Promise<string> {
+  /** Every flagged answer that has a value, with a Table's screening columns. A thrown read propagates. */
+  private async flaggedAnswers(job: Job): Promise<FlaggedAnswer[]> {
     const answers: FlaggedAnswer[] = [];
     for await (const { nodeId, param, value } of this.flaggedParameters(job)) {
       const values = flaggedAnswerValue(param.type, value);
       if (values.length > 0) answers.push({ nodeId, paramId: param.id, values, screeningFields: isTableType(param.type) ? normalizeScreeningFields(param.screeningFields) : [] });
     }
-    return computeScreeningFingerprint(answers, screeningCustomerDetails(job));
+    return answers;
+  }
+
+  /** Both fingerprints of what a screen would cover, from one pass over the flagged answers. A thrown read propagates. */
+  async screeningFingerprints(job: Job): Promise<ScreeningFingerprints> {
+    const answers = await this.flaggedAnswers(job);
+    return { legacy: computeScreeningFingerprint(answers, screeningCustomerDetails(job)), answers: computeAnswersFingerprint(answers) };
+  }
+
+  /**
+   * A fingerprint of what a screen would cover: every flagged answer that has a value. Customer
+   * details are not part of it (version 2). A table is fingerprinted by file key and name, never read,
+   * plus its screening columns: adding one changes what a screen sends.
+   * A thrown read propagates; callers decide.
+   */
+  async screeningFingerprint(job: Job): Promise<string> {
+    return computeAnswersFingerprint(await this.flaggedAnswers(job));
+  }
+
+  /**
+   * Whether screened values changed since the newest completed screen, and when that screen started.
+   * A job still being created, or never screened, reads unchanged. A thrown read propagates.
+   */
+  async screeningFreshness(job: Job): Promise<JobScreeningFreshness> {
+    const unchanged = { changedSinceLastScreen: false, lastScreenedAt: null };
+    if (job.state === JobState.CREATING) return unchanged;
+    const run = await this.screeningRuns.findNewestCompletedForJob(String(job._id));
+    if (!run) return unchanged;
+    return { changedSinceLastScreen: !runFingerprintMatches(run, await this.screeningFingerprints(job)), lastScreenedAt: run.startedAt };
   }
 
   /**
@@ -787,7 +828,8 @@ export class JobScreeningService {
         sequenceCount: 0,
         skippedCount: 0,
         sequences: [],
-        fingerprint
+        fingerprint,
+        fingerprintVersion: SCREENING_FINGERPRINT_VERSION
       });
     } catch (error) {
       this.logger.error(`Could not open a screening run for job ${jobId}: ${messageOf(error)}`);

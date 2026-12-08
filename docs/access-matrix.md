@@ -195,6 +195,7 @@ Biosecurity card, and the Review override.
 | `createSequencesBatch`, `screenSequencesBatch` | `jobs:view-all` |
 | `rerunJobHomologyScreening` | `jobs:view-all` |
 | `jobAcceptanceScreening(jobId)` | `jobs:view-all`: state and message only, never results |
+| `jobScreeningFreshness(jobId)` | `jobs:view-all`: whether flagged values changed since the newest completed screen, and when that screen started (biosecurity-evaluate-and-tweak) |
 | `startJobCustomerVerification` | `jobs:view-all` (was `jobs:view` + membership, 2026-11-02) |
 | `refreshJobAclidScreening` | `jobs:view-all` (was `jobs:view` + membership, 2026-11-02). Never starts a screen or posts a customer. |
 | `jobById` | `jobs:view-all`: the full record |
