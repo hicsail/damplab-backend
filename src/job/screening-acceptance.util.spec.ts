@@ -2,7 +2,7 @@ import { HomologyScreeningStatus, JobState } from './job.model';
 import { CustomerScreeningStatus, JobAcceptanceScreening, JobAcceptanceScreeningState as S } from './screening-run.model';
 import { ACCEPTANCE_MESSAGES, decideAcceptanceScreening } from './screening-acceptance.util';
 import { JobKycState } from './kyc-check.model';
-import { KYC_MESSAGES } from './job-kyc.util';
+import { KYC_MESSAGES, kycMessage } from './job-kyc.util';
 
 const clearRun: any = {
   status: HomologyScreeningStatus.PASSED,
@@ -81,6 +81,17 @@ describe('decideAcceptanceScreening', () => {
     [JobKycState.EXPIRED, S.NOT_PASSED]
   ] as const)('KYC %s blocks a cleared Screen as %s; the Screen half stays CLEAR (behaviour 15a)', (kycState, state) => {
     expect(decide(clearRun, { kycState })).toEqual({ state, message: KYC_MESSAGES[kycState], screenState: S.CLEAR, screenMessage: null });
+  });
+
+  it.each([
+    [CustomerScreeningStatus.FAILED, 'KYC did not pass for this customer. Contact your biosecurity representative about next steps.'],
+    [CustomerScreeningStatus.NEEDS_REVIEW, 'KYC needs review at Aclid. Refresh results once it is resolved, then accept this job.'],
+    [CustomerScreeningStatus.UNAVAILABLE, 'KYC could not be completed. Run KYC again before accepting this job.'],
+    [CustomerScreeningStatus.NOT_RUN, 'KYC could not be completed. Run KYC again before accepting this job.']
+  ])('KYC NOT_PASSED by a %s check says the right thing and stays NOT_PASSED (amendment A1)', (kycStatus, message) => {
+    const result = decide(clearRun, { kycState: JobKycState.NOT_PASSED, kycStatus });
+    expect(result).toEqual({ state: S.NOT_PASSED, message, screenState: S.CLEAR, screenMessage: null });
+    expect(result.message).toBe(kycMessage(JobKycState.NOT_PASSED, kycStatus));
   });
 
   it('the Screen half blocks first: a stale run with no KYC gives the Screen message for both', () => {

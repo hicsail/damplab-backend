@@ -36,6 +36,8 @@ export class KycCheckService {
   }
 
   async update(id: string, patch: KycCheckPatch): Promise<void> {
+    // An empty $set is an error in Mongo; nothing to change is not.
+    if (Object.keys(patch).length === 0) return;
     await this.model.updateOne({ _id: id }, { $set: patch }).exec();
   }
 

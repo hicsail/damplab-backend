@@ -17,6 +17,7 @@ import { Workflow } from '../workflow/models/workflow.model';
 import { WorkflowPipe } from '../workflow/workflow.pipe';
 import { AuthRolesGuard } from '../auth/auth.guard';
 import { Roles } from '../auth/roles/roles.decorator';
+import { redactLegacyOverrideVersion } from './screening-override-redaction.util';
 import { Role } from '../auth/roles/roles.enum';
 import { RequirePermission } from '../auth/permissions/permissions.decorator';
 import { hasPermission } from '../auth/permissions/permissions';
@@ -472,12 +473,19 @@ export class JobResolver {
   async refreshJobAclidScreening(@Args('jobId', { type: () => ID }) jobId: string, @CurrentUser() user: User): Promise<Job> {
     const job = await this.jobForVerificationAccess(jobId, user);
     // The customer's KYC check re-reads on its own: a review resolved at Aclid clears without a new check.
-    const kycRefreshed = await this.jobScreeningService.refreshKyc(job);
+    let kycRefreshed = false;
+    let kycError: string | null = null;
+    try {
+      kycRefreshed = await this.jobScreeningService.refreshKyc(job);
+    } catch (error) {
+      // The read failed and the failure could not be stored: the screen half may still refresh.
+      kycError = error instanceof Error ? error.message : String(error);
+    }
     const existing = job.aclidScreening;
     const screenId = existing?.screenId;
     if (!existing || !screenId) {
       if (kycRefreshed) return job;
-      throw new BadRequestException('Nothing to refresh on this job');
+      throw new BadRequestException(kycError ?? 'Nothing to refresh on this job');
     }
     const screen = await this.aclidService.getScreen(screenId);
     // The verdict is taken with the screen's per-sequence details in hand: Aclid leaves the
@@ -1177,7 +1185,8 @@ export class JobResolver {
   async versions(@Parent() job: Job, @CurrentUser() user: User): Promise<JobVersion[]> {
     const all = await this.jobVersionService.listByJob(String(job._id));
     const isStaff = (user?.realm_access?.roles ?? []).includes(Role.DamplabStaff);
-    return isStaff ? all : JobVersionService.filterVisibleToCustomer(all);
+    // A caller without jobs:view-all never reads the screening override; legacy rows read as a plain acceptance (copies, the database is untouched).
+    return isStaff ? all : JobVersionService.filterVisibleToCustomer(all).map(redactLegacyOverrideVersion);
   }
 
   @ResolveField(() => Int, {

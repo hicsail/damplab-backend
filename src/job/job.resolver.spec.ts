@@ -488,6 +488,17 @@ describe('JobResolver.startJobCustomerVerification', () => {
     expect(createVerificationUrl).not.toHaveBeenCalled();
   });
 
+  it('with Aclid unconfigured, never screens a job that has no screen (F9)', async () => {
+    const unscreened = screenedJob();
+    delete unscreened.aclidScreening;
+    const { resolver, screenJob, isConfigured, createVerificationUrl } = kycHarness(unscreened);
+    isConfigured.mockReturnValue(false);
+
+    await expect(resolver.startJobCustomerVerification('job-1', owner)).rejects.toThrow(new BadRequestException('No Aclid screen on this job'));
+    expect(screenJob).not.toHaveBeenCalled();
+    expect(createVerificationUrl).not.toHaveBeenCalled();
+  });
+
   it('refuses a job that was never screened by Aclid', async () => {
     const unscreened = screenedJob();
     delete unscreened.aclidScreening;
@@ -729,6 +740,23 @@ describe('JobResolver.refreshJobAclidScreening', () => {
     expect(refreshKyc).toHaveBeenCalledWith(job);
     expect(getScreen).not.toHaveBeenCalled();
     expect(setAclidScreening).not.toHaveBeenCalled();
+  });
+
+  it('a failed KYC read that could not be stored reads as that failure, not as nothing to refresh (F11)', async () => {
+    const job = screenedJob();
+    job.aclidScreening.screenId = null;
+    const { resolver, refreshKyc, getScreen } = kycHarness(job);
+    refreshKyc.mockRejectedValue(new Error('Could not refresh KYC: Aclid 500'));
+    await expect(resolver.refreshJobAclidScreening('job-1', owner)).rejects.toThrow(new BadRequestException('Could not refresh KYC: Aclid 500'));
+    expect(getScreen).not.toHaveBeenCalled();
+  });
+
+  it('a KYC failure still lets the screen half refresh (F11)', async () => {
+    const { resolver, refreshKyc, getScreen, setAclidScreening } = kycHarness(screenedJob());
+    refreshKyc.mockRejectedValue(new Error('Could not refresh KYC: Aclid 500'));
+    getScreen.mockResolvedValue(approvedScreen);
+    await resolver.refreshJobAclidScreening('job-1', owner);
+    expect(setAclidScreening).toHaveBeenCalled();
   });
 
   it('a stored PASSED customerStatus survives a refresh of the Aclid screen (Task 5 review)', async () => {
@@ -1462,5 +1490,29 @@ describe('JobResolver biosecurity field gate (jobs:view-all)', () => {
     const staff = as([Role.Technician]);
     expect(resolver.homologyScreening(redacted, staff)).toBeUndefined();
     expect(resolver.screeningBatchIds(redacted, staff)).toBeUndefined();
+  });
+});
+
+describe('JobResolver.versions: the screening override never reaches a customer (A2)', () => {
+  const rows: any[] = [
+    { versionNumber: 1000, authorRole: 'STAFF', visibleToCustomer: true, note: 'Accepted with screening override' },
+    { versionNumber: 2000, authorRole: 'STAFF', visibleToCustomer: true, note: 'Accepted' },
+    { versionNumber: 3000, authorRole: 'STAFF', visibleToCustomer: false, note: 'Accepted with screening override' }
+  ];
+  const make = (): JobResolver => {
+    const jobVersionService: any = { listByJob: jest.fn(async () => rows) };
+    return new JobResolver({} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, jobVersionService, {} as any, {} as any, {} as any, {} as any, {} as any);
+  };
+  const job: any = { _id: 'job-1' };
+
+  it('reads a legacy override note as Accepted for a customer, on a copy', async () => {
+    const versions = await make().versions(job, { sub: 'c', realm_access: { roles: [] } } as any);
+    expect(versions.map((v: any) => v.note)).toEqual(['Accepted', 'Accepted']);
+    expect(rows[0].note).toBe('Accepted with screening override');
+  });
+
+  it('leaves staff the raw rows', async () => {
+    const versions = await make().versions(job, { sub: 's', realm_access: { roles: [Role.DamplabStaff] } } as any);
+    expect(versions.map((v: any) => v.note)).toEqual(['Accepted with screening override', 'Accepted', 'Accepted with screening override']);
   });
 });

@@ -1,6 +1,6 @@
 import { CustomerScreeningStatus } from './screening-run.model';
 import { JobKycState } from './kyc-check.model';
-import { decideJobKycState, KYC_MESSAGES, KYC_VALID_DAYS, kycCustomerEmail, kycDetailsFingerprint } from './job-kyc.util';
+import { decideJobKycState, KYC_INCOMPLETE_MESSAGE, KYC_MESSAGES, KYC_NEEDS_REVIEW_MESSAGE, kycMessage, KYC_VALID_DAYS, kycCustomerEmail, kycDetailsFingerprint } from './job-kyc.util';
 import { screeningCustomerDetails } from './screening-fingerprint.util';
 
 const NOW = new Date('2026-12-08T12:00:00Z');
@@ -22,6 +22,9 @@ describe('kycDetailsFingerprint', () => {
     for (const changed of [{ name: 'Ada L' }, { company: 'MIT' }, { email: 'ada@bu.edu' }, { email: null }]) {
       expect(kycDetailsFingerprint({ name: 'Ada', company: 'BU', email: 'a@bu.edu', ...changed })).not.toBe(FP);
     }
+  });
+  it('is pinned to a literal sha256 of {name, company, email} (changing it re-flags every stored check)', () => {
+    expect(kycDetailsFingerprint({ name: 'Ada', company: 'BU', email: 'a@bu.edu' })).toBe('156a610236670756a8dac1c74906e37f5bcf89c5f4e9776cb940442f4480afa0');
   });
   it('takes the details as screeningCustomerDetails gives them', () => {
     expect(kycDetailsFingerprint(screeningCustomerDetails({ clientDisplayName: ' Ada ', institute: 'BU', email: 'a@bu.edu' } as any))).toBe(FP);
@@ -60,5 +63,21 @@ describe('KYC_MESSAGES (behaviour 15)', () => {
       DETAILS_CHANGED: "The customer's name, institute or email changed after the last KYC. Run KYC before accepting this job.",
       EXPIRED: "The customer's last KYC is more than 12 months old. Run KYC before accepting this job."
     });
+  });
+});
+
+describe('kycMessage (amendment A1)', () => {
+  it('FAILED keeps the did-not-pass sentence', () => expect(kycMessage(JobKycState.NOT_PASSED, CustomerScreeningStatus.FAILED)).toBe(KYC_MESSAGES.NOT_PASSED));
+  it('NEEDS_REVIEW asks staff to refresh once Aclid resolves it', () => {
+    expect(kycMessage(JobKycState.NOT_PASSED, CustomerScreeningStatus.NEEDS_REVIEW)).toBe('KYC needs review at Aclid. Refresh results once it is resolved, then accept this job.');
+    expect(KYC_NEEDS_REVIEW_MESSAGE).toBe(kycMessage(JobKycState.NOT_PASSED, CustomerScreeningStatus.NEEDS_REVIEW));
+  });
+  it.each([CustomerScreeningStatus.UNAVAILABLE, CustomerScreeningStatus.NOT_RUN])('%s says KYC could not be completed', (status) => {
+    expect(kycMessage(JobKycState.NOT_PASSED, status)).toBe('KYC could not be completed. Run KYC again before accepting this job.');
+    expect(KYC_INCOMPLETE_MESSAGE).toBe(kycMessage(JobKycState.NOT_PASSED, status));
+  });
+  it('other states ignore the check status', () => {
+    expect(kycMessage(JobKycState.NONE, CustomerScreeningStatus.NEEDS_REVIEW)).toBe(KYC_MESSAGES.NONE);
+    expect(kycMessage(JobKycState.EXPIRED, null)).toBe(KYC_MESSAGES.EXPIRED);
   });
 });

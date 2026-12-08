@@ -21,6 +21,12 @@ describe('KycCheckService (biosecurity-evaluate-and-tweak)', () => {
     expect(model.updateOne).toHaveBeenCalledWith({ _id: 'k1' }, { $set: { detail: 'boom' } });
   });
 
+  it('update with an empty patch makes no database call (an empty $set errors in Mongo)', async () => {
+    const model: any = { updateOne: jest.fn() };
+    await new KycCheckService(model).update('k1', {});
+    expect(model.updateOne).not.toHaveBeenCalled();
+  });
+
   it('findNewestForEmail reads the newest check for that email', async () => {
     const q = chain({ _id: 'k2' });
     const model: any = { findOne: jest.fn(() => q) };

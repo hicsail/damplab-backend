@@ -172,7 +172,7 @@ function remainingMs(deadline: number): number {
   return Math.max(1, Math.min(ACLID_REQUEST_TIMEOUT_MS, deadline - Date.now()));
 }
 
-/** Key variables in precedence order: production wins, then the test key, then the legacy name. */
+/** Key variables in precedence order: the test key wins, then the production key. No other name is read. */
 export const ACLID_KEY_VARIABLES = ['ACLID_TEST_API_KEY', 'ACLID_PROD_API_KEY'] as const;
 export type AclidKeyVariable = typeof ACLID_KEY_VARIABLES[number];
 
@@ -355,7 +355,7 @@ export class AclidService implements OnModuleInit {
     return url;
   }
 
-  /** `POST /v2/customers` — start sanctions / watchlist screening of one customer, tied to a screen. */
+  /** `POST /v2/customers` — start sanctions / watchlist screening of one customer. `screenId` is optional: it ties the check to a screen when the job has one. */
   async createCustomer(args: AclidCreateCustomerArgs): Promise<{ requesterId: string; status: string }> {
     const body: JsonObject = { name: args.name, company: args.company };
     if (args.screenId?.trim()) {

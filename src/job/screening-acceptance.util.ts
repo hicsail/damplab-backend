@@ -1,8 +1,8 @@
 import { HomologyScreeningStatus, JobState } from './job.model';
 import { JobKycState } from './kyc-check.model';
-import { KYC_MESSAGES } from './job-kyc.util';
+import { kycMessage } from './job-kyc.util';
 import { runFingerprintMatches, ScreeningFingerprints } from './screening-fingerprint.util';
-import { JobAcceptanceScreening, JobAcceptanceScreeningState, ScreeningRun } from './screening-run.model';
+import { CustomerScreeningStatus, JobAcceptanceScreening, JobAcceptanceScreeningState, ScreeningRun } from './screening-run.model';
 
 /**
  * What the acceptance gate tells staff. The wording is a contract with the docs and the UI, and
@@ -34,6 +34,8 @@ export interface AcceptanceDecisionInput {
   newestRun: ScreeningRun | null;
   currentFingerprints: ScreeningFingerprints;
   kycState: JobKycState;
+  /** The effective check's status, which words a NOT_PASSED message. */
+  kycStatus?: CustomerScreeningStatus | null;
 }
 
 type Blocked = { state: JobAcceptanceScreeningState; message: string };
@@ -51,7 +53,7 @@ export function decideAcceptanceScreening(input: AcceptanceDecisionInput): JobAc
   const { kycState } = input;
   if (kycState !== JobKycState.CURRENT) {
     const state = kycState === JobKycState.IN_PROGRESS ? S.IN_PROGRESS : S.NOT_PASSED;
-    return { state, message: KYC_MESSAGES[kycState], screenState: S.CLEAR, screenMessage: null };
+    return { state, message: kycMessage(kycState, input.kycStatus), screenState: S.CLEAR, screenMessage: null };
   }
   return { state: S.CLEAR, message: null, screenState: S.CLEAR, screenMessage: null };
 }

@@ -34,8 +34,10 @@ import {
 } from './screening-run.model';
 import { fitAclidLeg } from './screening-run.util';
 import { KycCheckService } from './kyc-check.service';
+import { ActivityService } from '../activity/activity.service';
+import { ActivityEventType } from '../activity/activity-event.model';
 import { JobKyc, JobKycState, KycCheck } from './kyc-check.model';
-import { decideJobKycState, KYC_MESSAGES, kycCustomerEmail, kycDetailsFingerprint } from './job-kyc.util';
+import { decideJobKycState, kycCustomerEmail, kycMessage, kycDetailsFingerprint } from './job-kyc.util';
 import { ACCEPTANCE_MESSAGES, decideAcceptanceScreening, isAcceptanceGatedState } from './screening-acceptance.util';
 import { headerIndexesFor, readTableRecords, TABLE_FILE_MAX_BYTES, TableRecords } from '../workflow/utils/table-file';
 import { TABLE_UPLOAD_KEY_PREFIX } from '../workflow/utils/table-answers';
@@ -107,7 +109,8 @@ export class JobScreeningService {
     private readonly aclidService: AclidService,
     private readonly files: WorkflowParameterFilesService,
     private readonly screeningRuns: ScreeningRunService,
-    private readonly kycChecks: KycCheckService
+    private readonly kycChecks: KycCheckService,
+    private readonly activityService: ActivityService
   ) {}
 
   /**
@@ -186,8 +189,8 @@ export class JobScreeningService {
       }
       const newestRun = await this.screeningRuns.findNewestForJob(String(job._id));
       const currentFingerprints = await this.screeningFingerprints(job);
-      const { state: kycState } = await this.effectiveKyc(job);
-      return decideAcceptanceScreening({ jobState: job.state, newestRun, currentFingerprints, kycState });
+      const { state: kycState, check } = await this.effectiveKyc(job);
+      return decideAcceptanceScreening({ jobState: job.state, newestRun, currentFingerprints, kycState, kycStatus: check?.status ?? null });
     } catch (error) {
       // Fails closed: a check that cannot be made must not read as a pass.
       this.logger.error(`Could not check acceptance screening for job ${String(job?._id)}: ${messageOf(error)}`);
@@ -252,7 +255,7 @@ export class JobScreeningService {
   /** The job's effective KYC with its message, and the job it came from when another job's check covers this customer. */
   async jobKyc(job: Job): Promise<JobKyc> {
     const { check, state } = await this.effectiveKyc(job);
-    const message = state === JobKycState.CURRENT ? null : KYC_MESSAGES[state];
+    const message = state === JobKycState.CURRENT ? null : kycMessage(state, check?.status);
     if (!check || String(check.jobId) === String(job._id)) return { state, message, check, fromJobId: null, fromJobName: null };
     const fromJobId = String(check.jobId);
     return { state, message, check, fromJobId, fromJobName: (await this.jobService.findById(fromJobId))?.name ?? null };
@@ -285,6 +288,7 @@ export class JobScreeningService {
       startedAt,
       completedAt: leg.status === CustomerScreeningStatus.IN_PROGRESS ? null : new Date()
     });
+    await this.recordKycHistory(job, `KYC run: ${kycStatusWords(leg.status)}`, triggeredBy);
     return this.jobKyc(job);
   }
 
@@ -855,7 +859,7 @@ export class JobScreeningService {
    * without a new check. Reads only a check with a requester id that is IN_PROGRESS or NEEDS_REVIEW,
    * and never posts a customer. A failed read keeps the stored status and writes only `detail`: an
    * API error, or Aclid switching the check off, must neither unblock nor re-block a customer.
-   * Resolves whether a read was attempted. Never throws.
+   * Resolves whether a read was attempted. Throws a KycRefreshError only when the read failed and the failure could not be stored either.
    */
   async refreshKyc(job: Job): Promise<boolean> {
     try {
@@ -875,15 +879,38 @@ export class JobScreeningService {
           detail: null,
           ...(leg.status !== CustomerScreeningStatus.IN_PROGRESS && leg.status !== check.status ? { completedAt: new Date() } : {})
         });
+        if (leg.status !== check.status) await this.recordKycHistory(job, `KYC refreshed: ${kycStatusWords(leg.status)}`, null);
       } catch (error) {
         const detail = messageOf(error);
         if (!(error instanceof AclidFeatureNotEnabledError)) this.logger.error(`Could not re-read Aclid customer ${check.requesterId} for job ${String(job._id)}: ${detail}`);
-        await this.kycChecks.update(id, { detail });
+        try {
+          await this.kycChecks.update(id, { detail });
+        } catch (writeError) {
+          // Neither the read nor the note of it was stored: say so, rather than let the caller read "nothing to refresh".
+          this.logger.error(`Could not store the KYC refresh failure for job ${String(job._id)}: ${messageOf(writeError)}`);
+          throw new KycRefreshError(`Could not refresh KYC: ${detail}`);
+        }
       }
       return true;
     } catch (error) {
+      if (error instanceof KycRefreshError) throw error;
       this.logger.error(`Could not refresh KYC for job ${String(job?._id)}: ${messageOf(error)}`);
       return false;
+    }
+  }
+
+  /** One staff-only history entry on the job. A failure is logged and never fails the KYC call. */
+  private async recordKycHistory(job: Job, message: string, actor: string | null): Promise<void> {
+    try {
+      await this.activityService.createEvent({
+        type: ActivityEventType.JOB_KYC_RUN,
+        message,
+        actorDisplayName: actor,
+        jobId: String(job._id),
+        staffOnly: true
+      });
+    } catch (error) {
+      this.logger.error(`Could not write the KYC history entry for job ${String(job?._id)}: ${messageOf(error)}`);
     }
   }
 
@@ -972,6 +999,20 @@ export class JobScreeningService {
     );
   }
 }
+
+/** A KYC refresh that read nothing and stored nothing; its message is for staff. */
+export class KycRefreshError extends Error {}
+
+const KYC_STATUS_WORDS: Record<CustomerScreeningStatus, string> = {
+  PASSED: 'Passed',
+  FAILED: 'Failed',
+  NEEDS_REVIEW: 'Needs review',
+  IN_PROGRESS: 'In progress',
+  NOT_AVAILABLE: 'Not available',
+  NOT_RUN: 'Not run',
+  UNAVAILABLE: 'Could not complete'
+};
+const kycStatusWords = (status: CustomerScreeningStatus): string => KYC_STATUS_WORDS[status] ?? String(status);
 
 export const KYC_NOT_CONFIGURED_DETAIL = 'Aclid is not configured';
 const CUSTOMER_NOT_ENABLED_DETAIL = 'Customer screening is not enabled for this Aclid account';

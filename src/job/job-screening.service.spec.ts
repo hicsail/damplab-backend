@@ -52,6 +52,7 @@ function harness(
     readObject: jest.Mock;
     screeningRuns: any;
     kycChecks: any;
+    activityService: any;
   }> = {}
 ): {
   service: JobScreeningService;
@@ -69,6 +70,7 @@ function harness(
   workflowService: any;
   kycChecks: any;
   jobService: any;
+  activityService: any;
 } {
   const job = overrides.job === undefined ? ({ _id: 'job-1', workflows: [WORKFLOW_ID] } as unknown as Job) : (overrides.job as Job | null);
 
@@ -127,7 +129,9 @@ function harness(
     findNewestForEmail: jest.fn(async () => null)
   };
 
-  const service = new JobScreeningService(jobService, workflowService, workflowNodeService, dampLabServices, secureDnaService, aclidService, files, screeningRuns, kycChecks);
+  const activityService: any = overrides.activityService ?? { createEvent: jest.fn(async () => ({})) };
+
+  const service = new JobScreeningService(jobService, workflowService, workflowNodeService, dampLabServices, secureDnaService, aclidService, files, screeningRuns, kycChecks, activityService);
   return {
     service,
     job,
@@ -143,7 +147,8 @@ function harness(
     getCustomer,
     workflowService,
     kycChecks,
-    jobService
+    jobService,
+    activityService
   };
 }
 
@@ -727,6 +732,14 @@ describe('screening runs (biosecurity-update behaviour 6)', () => {
     expect(closed.aclid).toBeNull();
   });
 
+  it('a SUBMISSION screen posts no customer and writes no KYC check (F9)', async () => {
+    const h = harness(gibson, { aclidConfigured: true, screenInline: jest.fn(async () => aclidScreen()) });
+    await h.service.screenJob('job-1', 'user-1', { trigger: ScreeningRunTrigger.SUBMISSION, triggeredBy: null });
+    expect(h.screeningRuns.create.mock.calls[0][0]).toMatchObject({ trigger: 'SUBMISSION' });
+    expect(h.createCustomer).not.toHaveBeenCalled();
+    expect(h.kycChecks.create).not.toHaveBeenCalled();
+  });
+
   it('defaults to SUBMISSION with no one named', async () => {
     const { service, screeningRuns } = harness(gibson, { screenSequences: jest.fn(async () => granted) });
     await service.screenJob('job-1', 'user-1');
@@ -1208,6 +1221,44 @@ describe('refreshKyc (biosecurity-evaluate-and-tweak behaviour 14)', () => {
     h.getCustomer.mockRejectedValue(new Error('Aclid 500'));
     await expect(h.service.refreshKyc(h.job!)).resolves.toBe(true);
     expect(h.kycChecks.update).toHaveBeenCalledWith('kyc-1', { detail: 'Aclid 500' });
+  });
+
+  it('a successful read body still writes details: the full body, not only the status (W5-m1)', async () => {
+    const h = withCheck(stored());
+    h.getCustomer.mockResolvedValue(customerRecord({ status: CustomerScreeningStatus.PASSED, checks: [{ id: 'c1' }], counts: { total: 1 }, raw: { requester_id: 'req_1', extra: true } }));
+    await h.service.refreshKyc(h.job!);
+    expect(h.kycChecks.update.mock.calls[0][1]).toMatchObject({
+      checks: [{ id: 'c1' }],
+      counts: { total: 1 },
+      raw: { requester_id: 'req_1', extra: true },
+      verdict: 'clear',
+      decisionStatus: 'approved'
+    });
+  });
+
+  it('a failed read whose detail cannot be stored throws the failure, so the caller never reads "nothing to refresh" (F11)', async () => {
+    const h = withCheck(stored());
+    h.getCustomer.mockRejectedValue(new Error('Aclid 500'));
+    h.kycChecks.update.mockRejectedValue(new Error('mongo down'));
+    await expect(h.service.refreshKyc(h.job!)).rejects.toThrow('Could not refresh KYC: Aclid 500');
+  });
+
+  it('writes KYC refreshed history only when the status changed (A2)', async () => {
+    const changed = withCheck(stored());
+    changed.getCustomer.mockResolvedValue(customerRecord({ status: CustomerScreeningStatus.PASSED }));
+    await changed.service.refreshKyc(changed.job!);
+    expect(changed.activityService.createEvent).toHaveBeenCalledTimes(1);
+    expect(changed.activityService.createEvent).toHaveBeenCalledWith({ type: 'JOB_KYC_RUN', message: 'KYC refreshed: Passed', actorDisplayName: null, jobId: 'job-1', staffOnly: true });
+
+    const same = withCheck(stored());
+    same.getCustomer.mockResolvedValue(customerRecord({ status: CustomerScreeningStatus.NEEDS_REVIEW }));
+    await same.service.refreshKyc(same.job!);
+    expect(same.activityService.createEvent).not.toHaveBeenCalled();
+
+    const failedRead = withCheck(stored());
+    failedRead.getCustomer.mockRejectedValue(new Error('Aclid 500'));
+    await failedRead.service.refreshKyc(failedRead.job!);
+    expect(failedRead.activityService.createEvent).not.toHaveBeenCalled();
   });
 
   it('a not-enabled 403 on the read also writes only detail', async () => {
@@ -1725,7 +1776,43 @@ describe('runKyc / jobKyc (biosecurity-evaluate-and-tweak behaviours 9–12)', (
     const kyc = await h.service.runKyc(h.job!, 'Sam Staff');
     expect(h.createCustomer).not.toHaveBeenCalled();
     expect(written(h)).toMatchObject({ status: 'NOT_RUN', detail: 'Aclid is not configured', requesterId: null });
-    expect(kyc).toMatchObject({ state: JobKycState.NOT_PASSED, message: KYC_MESSAGES.NOT_PASSED });
+    expect(written(h).completedAt).toBeInstanceOf(Date);
+    expect(kyc).toMatchObject({ state: JobKycState.NOT_PASSED, message: 'KYC could not be completed. Run KYC again before accepting this job.' });
+  });
+
+  it('writes one staff-only history entry on the job pressed, naming the status and who pressed (A2)', async () => {
+    const h = harness(gibson, { aclidConfigured: true, ...withJob() });
+    h.pollCustomer.mockResolvedValue(customerRecord({ status: CustomerScreeningStatus.NEEDS_REVIEW }));
+    await h.service.runKyc(h.job!, 'Sam Staff');
+    expect(h.activityService.createEvent).toHaveBeenCalledTimes(1);
+    expect(h.activityService.createEvent).toHaveBeenCalledWith({ type: 'JOB_KYC_RUN', message: 'KYC run: Needs review', actorDisplayName: 'Sam Staff', jobId: 'job-1', staffOnly: true });
+  });
+
+  it.each([
+    [CustomerScreeningStatus.PASSED, 'Passed'],
+    [CustomerScreeningStatus.FAILED, 'Failed'],
+    [CustomerScreeningStatus.IN_PROGRESS, 'In progress'],
+    [CustomerScreeningStatus.NOT_AVAILABLE, 'Not available'],
+    [CustomerScreeningStatus.UNAVAILABLE, 'Could not complete']
+  ])('KYC run history reads %s as "%s"', async (status, words) => {
+    const h = harness(gibson, { aclidConfigured: true, ...withJob() });
+    h.pollCustomer.mockResolvedValue(customerRecord({ status }));
+    await h.service.runKyc(h.job!, 'Sam');
+    expect(h.activityService.createEvent.mock.calls[0][0].message).toBe(`KYC run: ${words}`);
+  });
+
+  it('an unconfigured KYC press reads Not run in the history', async () => {
+    const h = harness(gibson, { aclidConfigured: false, ...withJob() });
+    await h.service.runKyc(h.job!, 'Sam');
+    expect(h.activityService.createEvent.mock.calls[0][0]).toMatchObject({ message: 'KYC run: Not run', staffOnly: true });
+  });
+
+  it('a failure to write the history entry is logged and never fails the KYC call', async () => {
+    const h = harness(gibson, { aclidConfigured: true, ...withJob() });
+    remember(h);
+    h.activityService.createEvent.mockRejectedValue(new Error('mongo down'));
+    await expect(h.service.runKyc(h.job!, 'Sam')).resolves.toMatchObject({ state: JobKycState.CURRENT });
+    expect(h.kycChecks.create).toHaveBeenCalledTimes(1);
   });
 
   it('a not-enabled 403 gives NOT_AVAILABLE (behaviour 9)', async () => {
