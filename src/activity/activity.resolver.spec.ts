@@ -6,7 +6,7 @@ const job = { _id: 'job-1', sub: 'owner-sub', email: 'owner@x.org', memberEmails
 const user = (sub: string, email: string, roles: string[] = []): any => ({ sub, email, preferred_username: sub, realm_access: { roles } });
 
 function harness(): { resolver: ActivityResolver; activity: any } {
-  const activity: any = { listEventsForJob: jest.fn(async () => [{ message: 'e' }]) };
+  const activity: any = { listEventsForJob: jest.fn(async () => [{ message: 'e' }]), listEvents: jest.fn(async () => [{ message: 'e' }]) };
   const jobService: any = { findById: jest.fn(async (id: string) => (id === 'job-1' ? job : null)) };
   return { resolver: new ActivityResolver(activity, jobService), activity };
 }
@@ -46,5 +46,18 @@ describe('ActivityResolver.jobActivityTimeline: staff-only events and legacy ove
     expect(legacy.message).toBe('Job review decision: Accepted with screening override');
     const asStaff = await resolver.jobActivityTimeline('job-1', null, null, null, user('t', 't@bu.edu', [Role.Technician]));
     expect(asStaff.map((e) => e.message)).toEqual(['Job review decision: Accepted with screening override', 'Job submitted']);
+  });
+});
+
+describe('ActivityResolver.activityEvents: the lab-status TV feed (F25)', () => {
+  it('reads a legacy override message as Accepted, on a copy', async () => {
+    const { resolver, activity } = harness();
+    const legacy = { message: 'Job review decision: Accepted with screening override', jobId: 'job-1' };
+    activity.listEvents.mockResolvedValue([legacy, { message: 'Job submitted' }]);
+
+    const events = await resolver.activityEvents(10, null);
+
+    expect(events.map((e) => e.message)).toEqual(['Job review decision: Accepted', 'Job submitted']);
+    expect(legacy.message).toBe('Job review decision: Accepted with screening override');
   });
 });

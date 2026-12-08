@@ -6,7 +6,7 @@ import { ObjectTooLargeError } from '../workflow/services/workflow-parameter-fil
 import { fileRecordSliceName } from './job-screening-name.util';
 import { CustomerScreeningStatus, JobAcceptanceScreeningState, ScreeningRunTrigger } from './screening-run.model';
 import { JobKycState } from './kyc-check.model';
-import { KYC_MESSAGES, kycDetailsFingerprint } from './job-kyc.util';
+import { KYC_INCOMPLETE_MESSAGE, KYC_MESSAGES, KYC_NEEDS_REVIEW_MESSAGE, kycDetailsFingerprint } from './job-kyc.util';
 import { screeningCustomerDetails } from './screening-fingerprint.util';
 import { ACCEPTANCE_MESSAGES, decideAcceptanceScreening } from './screening-acceptance.util';
 
@@ -1916,6 +1916,20 @@ describe('acceptanceSnapshot (biosecurity-evaluate-and-tweak A3)', () => {
     const kycChecks = { create: jest.fn(), update: jest.fn(), findNewestForEmail: jest.fn(async () => check(job)) };
     return harness(nodes(DNA_A), { job, kycChecks, screeningRuns: { ...probe.screeningRuns, findNewestForJob: jest.fn(async () => runFor(fingerprint)) } });
   };
+
+  it.each([
+    [CustomerScreeningStatus.NEEDS_REVIEW, KYC_NEEDS_REVIEW_MESSAGE],
+    [CustomerScreeningStatus.UNAVAILABLE, KYC_INCOMPLETE_MESSAGE],
+    [CustomerScreeningStatus.NOT_RUN, KYC_INCOMPLETE_MESSAGE],
+    [CustomerScreeningStatus.FAILED, KYC_MESSAGES[JobKycState.NOT_PASSED]]
+  ])('the gate passes a %s check through to its message (F14)', async (status, message) => {
+    const h = await cleared((job) => checkFor(job, { status }));
+
+    const gate = await h.service.acceptanceScreening(h.job!);
+
+    expect(gate).toMatchObject({ state: JobAcceptanceScreeningState.NOT_PASSED, message });
+    expect((await h.service.acceptanceSnapshot(h.job!)).gate.message).toBe(message);
+  });
 
   it('decides the gate and records the run and the check from the same reads', async () => {
     const h = await cleared((job) => checkFor(job));

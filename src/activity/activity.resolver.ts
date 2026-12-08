@@ -23,7 +23,8 @@ export class ActivityResolver {
     @Args('limit', { type: () => Int, nullable: true }) limit?: number | null,
     @Args('since', { type: () => Date, nullable: true }) since?: Date | null
   ): Promise<ActivityEventEntity[]> {
-    return this.activityService.listEvents({ limit, since });
+    // Shown on a lab screen: legacy override rows read as a plain acceptance whoever asks.
+    return (await this.activityService.listEvents({ limit, since })).map(redactLegacyOverrideActivity);
   }
 
   @Query(() => [ActivityEvent], { description: 'Chronological activity timeline for a single job. Powers the per-job history drawer.' })

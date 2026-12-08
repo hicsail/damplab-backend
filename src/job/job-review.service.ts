@@ -394,6 +394,10 @@ export class JobReviewService {
       } else if (refusal) {
         await this.casOperationStatus(operation, JobReviewOperationStatus.PENDING, JobReviewOperationStatus.CONFLICTED);
         throw new BadRequestException(refusal);
+      } else if (operation.screeningOverridden) {
+        // A resume after a failed job write, with a gate that has cleared since: the override changed nothing, so the record must not read overridden.
+        progress.screeningOverridden = false;
+        progress.screeningOverrideMessage = null;
       }
       if ([JobState.SUBMITTED, JobState.CHANGES_REQUESTED].includes(operation.originalState)) progress.screeningSnapshot = snapshot;
       if (Object.keys(progress).length > 0) await this.updateOperationProgress(operation, progress);

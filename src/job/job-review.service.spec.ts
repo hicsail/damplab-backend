@@ -1585,6 +1585,28 @@ describe('JobReviewService screening override', () => {
     expect(overridden).toHaveLength(1);
     expect(overridden[0].message).toBe('Accepted with screening override: nope');
   });
+
+  it('a resume whose gate has cleared since a failed job write freezes a plain acceptance (F26)', async () => {
+    const { service, job, acceptances, activityEvents, operations, jobScreening } = buildHarness();
+    const clear = { state: 'CLEAR', message: null, screenState: 'CLEAR', screenMessage: null };
+    jobScreening.acceptanceSnapshot.mockResolvedValueOnce({ gate: { state: 'NOT_PASSED', message: 'nope', screenState: 'NOT_PASSED', screenMessage: 'nope' }, screen: null, kyc: null });
+    const jobModel = (service as any).jobModel;
+    const write = jobModel.findOneAndUpdate;
+    jobModel.findOneAndUpdate = (): never => {
+      throw new Error('job write failed');
+    };
+    await expect(service.reviewJob({ ...accept, operationId: 'ovr-7' }, staff)).rejects.toThrow('job write failed');
+    expect(operations[0]).toMatchObject({ screeningOverridden: true, screeningOverrideMessage: 'nope' });
+    jobModel.findOneAndUpdate = write;
+    jobScreening.acceptanceSnapshot.mockResolvedValue({ gate: clear, screen: null, kyc: null });
+
+    await service.reviewJob({ ...accept, operationId: 'ovr-7' }, staff);
+
+    expect(job.state).toBe(JobState.ACCEPTED);
+    expect(acceptances).toHaveLength(1);
+    expect(acceptances[0]).toMatchObject({ overridden: false, gateState: 'CLEAR' });
+    expect(activityEvents.filter((e: any) => e.type === 'JOB_SCREENING_OVERRIDDEN')).toHaveLength(0);
+  });
 });
 
 describe('JobReviewService acceptance record (biosecurity-evaluate-and-tweak A3)', () => {

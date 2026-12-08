@@ -79,7 +79,7 @@ export class JobReviewOperation {
 
   /** The gate message the override passed, stored with `screeningOverridden` so a resumed operation writes the same staff-only entry. */
   @Prop({ type: String, required: false })
-  screeningOverrideMessage?: string;
+  screeningOverrideMessage?: string | null;
 
   /**
    * ACCEPT from SUBMITTED or CHANGES_REQUESTED only: the gate and the run and KYC check it was decided on
