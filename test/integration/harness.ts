@@ -19,7 +19,8 @@ import { DampLabService } from '../../src/services/models/damplab-service.model'
 import { SowTextPresetService } from '../../src/sow-preset/sow-text-preset.service';
 import { KeycloakService } from '../../src/keycloak/keycloak.service';
 import { JobScreeningService } from '../../src/job/job-screening.service';
-import { JobAcceptanceScreening, JobAcceptanceScreeningState } from '../../src/job/screening-run.model';
+import { AcceptanceSnapshot } from '../../src/job/screening-acceptance.util';
+import { JobAcceptanceScreeningState } from '../../src/job/screening-run.model';
 
 /**
  * A real NestJS app, a real Mongo, real GraphQL — the parts the unit specs fake.
@@ -143,6 +144,12 @@ export interface TestAppOptions {
   /**
    * Run the real screening gate. Off by default: a spec about SOWs or invoices should not need a
    * screening run to accept a job. Only acceptance-screening.spec.ts turns this on.
+   *
+   * Off, `JobScreeningService.acceptanceSnapshot` is stubbed to a CLEAR gate with no run and no KYC
+   * check behind it. Every gate read goes through that one method: the review path calls it directly,
+   * and `acceptanceScreening` (the resolver, and the review's first check) delegates to it. So an accept
+   * here freezes an acceptance record with both halves null, which is fine because no spec without the
+   * real gate reads records.
    */
   realScreeningGate?: boolean;
   /**
@@ -175,11 +182,15 @@ export async function startTestApp(options: TestAppOptions = {}): Promise<TestAp
 
   const screening = moduleFixture.get(JobScreeningService, { strict: false });
   if (!options.realScreeningGate) {
-    screening.acceptanceScreening = async (): Promise<JobAcceptanceScreening> => ({
-      state: JobAcceptanceScreeningState.CLEAR,
-      message: null,
-      screenState: JobAcceptanceScreeningState.CLEAR,
-      screenMessage: null
+    screening.acceptanceSnapshot = async (): Promise<AcceptanceSnapshot> => ({
+      gate: {
+        state: JobAcceptanceScreeningState.CLEAR,
+        message: null,
+        screenState: JobAcceptanceScreeningState.CLEAR,
+        screenMessage: null
+      },
+      screen: null,
+      kyc: null
     });
   }
   if (!options.backgroundScreening) screening.screenJobInBackground = (): void => undefined;
