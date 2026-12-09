@@ -12,7 +12,7 @@ import { FormDataEntry, normalizeFormDataToArray } from '../utils/form-data.util
 import { JobService } from '../../job/job.service';
 import { archiveQuery, NodeArchiveFilter } from '../dtos/node-archive-filter.dto';
 import { Job } from '../../job/job.model';
-import { AvailabilityService } from '../../availability/availability.service';
+import { AvailabilityService, InventoryConflict } from '../../availability/availability.service';
 
 @Injectable()
 export class WorkflowNodeService {
@@ -110,6 +110,49 @@ export class WorkflowNodeService {
         { new: true }
       )
       .exec();
+  }
+
+  /**
+   * Reserve or release ONE piece of equipment for an operation — the bench's
+   * click on an equipment chip under a protocol step.
+   *
+   * The same hold the Lab Monitor's picker sets (`usedInventory`), so it shows on
+   * the Lab Monitor, the Inventory page and the booking calendar's conflicts, and
+   * is released with every other hold when the operation leaves IN_PROGRESS. It
+   * differs from `setUsedInventory` in touching one item atomically (`$addToSet` /
+   * `$pull`) rather than replacing the list, so a bench click cannot drop an item
+   * the Lab Monitor added a moment before.
+   *
+   * Only while the operation is IN_PROGRESS: a queued node's hold blocks nobody
+   * (`AvailabilityService` skips it), so accepting one would show "Reserved" for a
+   * reservation the lab does not honour.
+   */
+  async setEquipmentReserved(node: WorkflowNode, inventoryId: string, reserved: boolean): Promise<WorkflowNode | null> {
+    if (!mongoose.Types.ObjectId.isValid(inventoryId)) throw new BadRequestException('That is not a valid equipment id.');
+    const oid = new mongoose.Types.ObjectId(inventoryId);
+    if (!reserved) {
+      return this.workflowNodeModel.findOneAndUpdate({ _id: node._id }, { $pull: { usedInventory: oid } }, { new: true }).exec();
+    }
+    if (node.state !== WorkflowNodeState.IN_PROGRESS) {
+      throw new BadRequestException('Start the operation before reserving its equipment. A reservation lasts while the operation is in progress.');
+    }
+    const window = { itemIds: [inventoryId], start: node.inventoryReservationStart ?? null, end: node.inventoryReservationEnd ?? null, excludeNodeId: String(node._id) };
+    const describe = (conflicts: InventoryConflict[]): string => conflicts.map((c) => c.label).join('; ');
+    const before = await this.availability.findItemConflicts(window);
+    if (before.length > 0) throw new BadRequestException(`That equipment is already in use (${describe(before)}).`);
+
+    // Filter on state too, so an operation completed between the read and this write is not given a hold.
+    const updated = await this.workflowNodeModel.findOneAndUpdate({ _id: node._id, state: WorkflowNodeState.IN_PROGRESS }, { $addToSet: { usedInventory: oid } }, { new: true }).exec();
+    if (!updated) throw new BadRequestException('The operation is no longer in progress, so its equipment cannot be reserved.');
+
+    // Two benches can pass the pre-check together. Same guard as a booking: look
+    // again and back out, so the item never ends up held twice.
+    const after = await this.availability.findItemConflicts(window);
+    if (after.length > 0) {
+      await this.workflowNodeModel.updateOne({ _id: node._id }, { $pull: { usedInventory: oid } }).exec();
+      throw new BadRequestException(`That equipment was just reserved elsewhere (${describe(after)}).`);
+    }
+    return updated;
   }
 
   /** All in-progress nodes that currently hold any inventory (for the availability board). */

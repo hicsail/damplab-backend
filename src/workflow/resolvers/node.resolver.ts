@@ -129,6 +129,40 @@ export class WorkflowNodeResolver {
     return updated;
   }
 
+  /**
+   * The bench's equipment chips: reserve or release one item for an operation.
+   * `bench:use`, like the bench's step checklist; it is held by the same people as
+   * `labmonitor:view`, which gates the Lab Monitor's own picker for the same hold.
+   * `equipmentName` only words the activity entry.
+   */
+  @Mutation(() => WorkflowNode, {
+    description:
+      'Reserve (or release) one piece of equipment for an in-progress operation, from the technician bench. Adds to or removes from the operation’s held inventory; refused if another operation or booking holds it.'
+  })
+  @UseGuards(AuthRolesGuard)
+  @RequirePermission(Permission.BenchUse)
+  async setWorkflowNodeEquipmentReserved(
+    @Args('workflowNode', { type: () => ID }, WorkflowNodePipe) workflowNode: WorkflowNode,
+    @Args('inventoryId', { type: () => ID }) inventoryId: string,
+    @Args('reserved', { type: () => Boolean }) reserved: boolean,
+    @Args('equipmentName', { type: () => String, nullable: true }) equipmentName: string | null,
+    @CurrentUser() user: User
+  ): Promise<WorkflowNode> {
+    const updated = (await this.nodeService.setEquipmentReserved(workflowNode, inventoryId, reserved))!;
+    const serviceName = this.nodeDisplayName(updated);
+    const jobId = await this.resolveJobId(String(updated._id));
+    const what = (equipmentName ?? '').trim().slice(0, 120) || 'equipment';
+    await this.activityService.createEvent({
+      type: ActivityEventType.LAB_NODE_INVENTORY_SET,
+      message: reserved ? `Reserved ${what} for "${serviceName}"` : `Released ${what} from "${serviceName}"`,
+      actorDisplayName: user?.preferred_username || user?.email || undefined,
+      jobId,
+      workflowNodeId: String(updated._id),
+      serviceName
+    });
+    return updated;
+  }
+
   @Query(() => [WorkflowNode], {
     description: 'In-progress nodes currently holding any inventory (powers the availability board).'
   })
