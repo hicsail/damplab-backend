@@ -67,8 +67,8 @@ describe('WorkflowNodeService.setEquipmentReserved', () => {
   const ITEM = '0000000000000000000000f1';
   const conflict = { itemId: ITEM, source: 'BOOKING', label: 'booked by Jane' };
 
-  const setup = (opts: { conflictsBefore?: any[]; conflictsAfter?: any[]; stillInProgress?: boolean } = {}) => {
-    const exec = (v: any) => ({ exec: jest.fn(async () => v) });
+  const setup = (opts: { conflictsBefore?: any[]; conflictsAfter?: any[]; stillInProgress?: boolean } = {}): { service: WorkflowNodeService; nodeModel: any; findItemConflicts: jest.Mock } => {
+    const exec = (v: any): { exec: jest.Mock } => ({ exec: jest.fn(async () => v) });
     const nodeModel = {
       findOneAndUpdate: jest.fn((filter: any, update: any) => exec(opts.stillInProgress === false && update.$addToSet ? null : { _id: NODE, usedInventory: [ITEM] })),
       updateOne: jest.fn(() => exec({}))

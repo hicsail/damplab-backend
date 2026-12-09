@@ -136,7 +136,8 @@ export class WorkflowNodeResolver {
    * `equipmentName` only words the activity entry.
    */
   @Mutation(() => WorkflowNode, {
-    description: 'Reserve (or release) one piece of equipment for an in-progress operation, from the technician bench. Adds to or removes from the operation’s held inventory; refused if another operation or booking holds it.'
+    description:
+      'Reserve (or release) one piece of equipment for an in-progress operation, from the technician bench. Adds to or removes from the operation’s held inventory; refused if another operation or booking holds it.'
   })
   @UseGuards(AuthRolesGuard)
   @RequirePermission(Permission.BenchUse)

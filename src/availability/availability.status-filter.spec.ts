@@ -48,7 +48,7 @@ describe('AvailabilityService.findItemConflicts — operation holds', () => {
   const HOUR = 3_600_000;
   const IN_PROGRESS = 1;
   const QUEUED = 0;
-  const holding = (node: any) => {
+  const holding = (node: any): AvailabilityService => {
     const nodes = fakeModel([{ _id: 'n1', label: 'PCR', usedInventory: [new mongoose.Types.ObjectId(itemId)], ...node }]);
     return new AvailabilityService(nodes as any, fakeModel() as any);
   };

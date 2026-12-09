@@ -142,9 +142,7 @@ export class WorkflowNodeService {
     if (before.length > 0) throw new BadRequestException(`That equipment is already in use (${describe(before)}).`);
 
     // Filter on state too, so an operation completed between the read and this write is not given a hold.
-    const updated = await this.workflowNodeModel
-      .findOneAndUpdate({ _id: node._id, state: WorkflowNodeState.IN_PROGRESS }, { $addToSet: { usedInventory: oid } }, { new: true })
-      .exec();
+    const updated = await this.workflowNodeModel.findOneAndUpdate({ _id: node._id, state: WorkflowNodeState.IN_PROGRESS }, { $addToSet: { usedInventory: oid } }, { new: true }).exec();
     if (!updated) throw new BadRequestException('The operation is no longer in progress, so its equipment cannot be reserved.');
 
     // Two benches can pass the pre-check together. Same guard as a booking: look
