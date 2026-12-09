@@ -153,6 +153,7 @@ const GATES: Row[] = [
   // /technician_bench
   [WorkflowNodeResolver, 'assignedOperations', Permission.BenchUse],
   [WorkflowNodeResolver, 'setWorkflowNodeCompletedSteps', Permission.BenchUse],
+  [WorkflowNodeResolver, 'setWorkflowNodeEquipmentReserved', Permission.BenchUse],
 
   // /inventory and /inventory-calendar
   [WorkflowNodeResolver, 'getInProgressNodesHoldingInventory', Permission.InventoryRead],

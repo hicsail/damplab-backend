@@ -34,6 +34,14 @@ interface ConflictQuery {
 }
 
 const DEFAULT_HOLD_MIN = 240; // a windowless/derived hold occupies ~4h by default
+/**
+ * A running operation with no planned end keeps its equipment at least this far
+ * past now. Without it, the derived end (start + estimate) passes while the work
+ * is still going — and `startedAt` is only set on the first start, so a re-started
+ * operation's hold could expire before it began — leaving the bench's "Reserved"
+ * blocking nobody.
+ */
+const RUNNING_HOLD_MIN = 60;
 const overlaps = (aS: Date, aE: Date, bS: Date, bE: Date): boolean => aS < bE && bS < aE;
 
 /**
@@ -62,16 +70,19 @@ export class AvailabilityService {
   constructor(@InjectModel(WorkflowNode.name) private readonly nodeModel: Model<WorkflowNodeDocument>, @InjectModel(Booking.name) private readonly bookingModel: Model<BookingDocument>) {}
 
   /** Effective [start,end] window an operation's inventory hold occupies. */
-  private nodeWindow(n: any): [Date, Date] {
-    const s = n.inventoryReservationStart ? new Date(n.inventoryReservationStart) : n.startedAt ? new Date(n.startedAt) : new Date();
-    const e = n.inventoryReservationEnd ? new Date(n.inventoryReservationEnd) : new Date(s.getTime() + (n.estimatedMinutes || DEFAULT_HOLD_MIN) * 60000);
-    return [s, e];
+  private nodeWindow(n: any, now: Date): [Date, Date] {
+    const s = n.inventoryReservationStart ? new Date(n.inventoryReservationStart) : n.startedAt ? new Date(n.startedAt) : now;
+    if (n.inventoryReservationEnd) return [s, new Date(n.inventoryReservationEnd)];
+    let e = s.getTime() + (n.estimatedMinutes || DEFAULT_HOLD_MIN) * 60000;
+    if (n.state === WorkflowNodeState.IN_PROGRESS) e = Math.max(e, now.getTime() + RUNNING_HOLD_MIN * 60000);
+    return [s, new Date(e)];
   }
 
   async findItemConflicts(q: ConflictQuery): Promise<InventoryConflict[]> {
     const ids = (q.itemIds ?? []).map(String).filter(Boolean);
     const oids = ids.map((id) => new mongoose.Types.ObjectId(id));
-    const reqStart = q.start ? new Date(q.start) : new Date();
+    const now = new Date();
+    const reqStart = q.start ? new Date(q.start) : now;
     const reqEnd = q.end ? new Date(q.end) : new Date(reqStart.getTime() + DEFAULT_HOLD_MIN * 60000);
     const conflicts: InventoryConflict[] = [];
 
@@ -83,7 +94,7 @@ export class AvailabilityService {
       const hasWindow = !!(n.inventoryReservationStart || n.inventoryReservationEnd);
       // A node "holds" inventory if it's IN_PROGRESS, or has an explicit (possibly future) reservation window.
       if (n.state !== WorkflowNodeState.IN_PROGRESS && !hasWindow) continue;
-      const [ns, ne] = this.nodeWindow(n);
+      const [ns, ne] = this.nodeWindow(n, now);
       if (!overlaps(reqStart, reqEnd, ns, ne)) continue;
       for (const inv of (n.usedInventory ?? []) as mongoose.Types.ObjectId[]) {
         if (ids.length && !oids.some((o) => o.equals(inv))) continue;
