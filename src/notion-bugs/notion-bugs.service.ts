@@ -205,10 +205,7 @@ export class NotionBugsService {
 
   private async checkStatus(probeWrites: boolean): Promise<BugTrackerStatus> {
     const r = await runNotionCheck(this.client, this.settings, { probeWrites });
-    // The CLI keeps these lines in `errors` (exit code); here they travel in their own arrays, so `error` must not repeat them (F38).
-    const structured = new Set(r.statusMismatches);
-    const missingLine = `The database lacks these columns: ${r.missingProperties.join(', ')}.`;
-    const rest = r.errors.filter((e) => !structured.has(e) && !(r.missingProperties.length && e === missingLine));
+    // `r.errors` holds only the failures with no structured field; the columns and statuses travel in their own arrays (F38, F42).
     return {
       configured: r.configured,
       reachable: r.reachable,
@@ -220,7 +217,7 @@ export class NotionBugsService {
       maxUploadBytes: r.maxUploadBytes,
       missingProperties: r.missingProperties,
       statusMismatches: r.statusMismatches,
-      error: rest.join(' ') || null
+      error: r.errors.join(' ') || null
     };
   }
 

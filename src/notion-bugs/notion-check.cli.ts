@@ -1,7 +1,7 @@
 import 'reflect-metadata';
 import { NotionClient } from './notion.client';
 import { readNotionBugSettings } from './notion-bug-settings';
-import { formatNotionCheck, runNotionCheck } from './notion-check';
+import { formatNotionCheck, notionCheckFailed, runNotionCheck } from './notion-check';
 
 /**
  * `npm run notion:check [-- --read-only]` — proves the token, capabilities and data source before
@@ -17,7 +17,7 @@ async function main(argv: string[]): Promise<void> {
   const client = new NotionClient({ token: process.env.NOTION_API_TOKEN });
   const result = await runNotionCheck(client, settings, { probeWrites: !argv.includes('--read-only') });
   for (const line of formatNotionCheck(result)) console.log(line);
-  process.exitCode = result.errors.length ? 1 : 0;
+  process.exitCode = notionCheckFailed(result) ? 1 : 0;
 }
 
 if (require.main === module) {

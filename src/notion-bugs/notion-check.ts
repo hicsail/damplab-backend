@@ -18,6 +18,7 @@ export interface NotionCheckResult {
   optionalMissing: string[];
   /** Where the database's Status options and Canvas's statuses disagree, one plain line each (A10). */
   statusMismatches: string[];
+  /** Only the failures that have no structured field of their own (401, 404, a capability, a column type). `missingProperties` and `statusMismatches` are never repeated here; use `notionCheckFailed` for pass/fail. */
   errors: string[];
   probedWrites: boolean;
 }
@@ -96,7 +97,6 @@ export async function runNotionCheck(client: NotionClient, settings: NotionBugSe
     r.dataSourceTitle = plain(ds?.title) || null;
     const have = Object.keys(ds?.properties ?? {});
     r.missingProperties = REQUIRED_PROPERTIES.filter((p) => !have.includes(p));
-    if (r.missingProperties.length) r.errors.push(`The database lacks these columns: ${r.missingProperties.join(', ')}.`);
     const props = ds?.properties ?? {};
     r.optionalMissing = OPTIONAL_PROPERTIES.filter((p) => !have.includes(p));
     for (const name of [...REQUIRED_PROPERTIES, ...OPTIONAL_PROPERTIES]) {
@@ -106,7 +106,6 @@ export async function runNotionCheck(client: NotionClient, settings: NotionBugSe
       r.errors.push(`Column ${name} is type ${actual ?? 'unknown'}, but Canvas expected ${expected.join(' or ')}; it would read as empty.`);
     }
     r.statusMismatches = statusMismatches(props[P.status]);
-    r.errors.push(...r.statusMismatches);
     await client.request('POST', `/data_sources/${dataSourceId}/query`, { page_size: 1 });
     r.canRead = true;
   } catch (err) {
@@ -146,6 +145,9 @@ export async function runNotionCheck(client: NotionClient, settings: NotionBugSe
   return r;
 }
 
+/** True when anything failed: the unstructured errors, or a structured failure. The CLI's exit code reads this. */
+export const notionCheckFailed = (r: NotionCheckResult): boolean => r.errors.length > 0 || r.missingProperties.length > 0 || r.statusMismatches.length > 0;
+
 const mb = (n: number): string => `${(n / (1024 * 1024)).toFixed(1)} MB`;
 
 export function formatNotionCheck(r: NotionCheckResult): string[] {
@@ -161,7 +163,9 @@ export function formatNotionCheck(r: NotionCheckResult): string[] {
     lines.push(`Missing properties: ${r.missingProperties.length ? r.missingProperties.join(', ') : 'none'}`);
     if (r.optionalMissing.length) lines.push(`Optional columns not in this database (shown as empty): ${r.optionalMissing.join(', ')}`);
   }
+  if (r.missingProperties.length) lines.push(`✗ The database lacks these columns: ${r.missingProperties.join(', ')}.`);
+  for (const m of r.statusMismatches) lines.push(`✗ ${m}`);
   for (const e of r.errors) lines.push(`✗ ${e}`);
-  if (!r.errors.length) lines.push('All checks passed.');
+  if (!notionCheckFailed(r)) lines.push('All checks passed.');
   return lines;
 }

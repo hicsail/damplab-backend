@@ -1,5 +1,5 @@
 import { NotionApiError } from './notion.client';
-import { explainNotionError, formatNotionCheck, PROBE_TITLE, runNotionCheck } from './notion-check';
+import { explainNotionError, formatNotionCheck, notionCheckFailed, PROBE_TITLE, runNotionCheck } from './notion-check';
 import { readNotionBugSettings } from './notion-bug-settings';
 import { EXPECTED_PROPERTY_TYPES, OPTIONAL_PROPERTIES, REQUIRED_PROPERTIES, STATUS_NAMES } from './notion-bug-schema';
 
@@ -68,7 +68,9 @@ describe('runNotionCheck', () => {
     props.Severity = { type: 'select' };
     const r = await runNotionCheck(fakeClient({ getDataSource: jest.fn(async () => ({ title: [], properties: props })) }), settings, { probeWrites: false });
     expect(r.missingProperties).toEqual(['Importance']);
-    expect(r.errors.join(' ')).toContain('Importance');
+    expect(r.errors).toEqual([]);
+    expect(notionCheckFailed(r)).toBe(true);
+    expect(formatNotionCheck(r).filter((l) => l.startsWith('✗') && l.includes('Importance'))).toHaveLength(1);
   });
 
   it('treats Workaround as required (A9)', async () => {
@@ -76,7 +78,8 @@ describe('runNotionCheck', () => {
     delete props.Workaround;
     const r = await runNotionCheck(fakeClient({ getDataSource: jest.fn(async () => ({ title: [], properties: props })) }), settings, { probeWrites: false });
     expect(r.missingProperties).toEqual(['Workaround']);
-    expect(r.errors.join(' ')).toContain('Workaround');
+    expect(r.errors).toEqual([]);
+    expect(notionCheckFailed(r)).toBe(true);
   });
 
   it('lists missing optional columns as a note, not an error (A10)', async () => {
@@ -101,15 +104,17 @@ describe('runNotionCheck', () => {
     const props = { ...allProps, Status: { type: 'status', status: { options: statusOptions.filter((o) => o.name !== 'Duplicate') } } };
     const r = await runNotionCheck(fakeClient({ getDataSource: jest.fn(async () => ({ title: [], properties: props })) }), settings, { probeWrites: false });
     expect(r.statusMismatches).toEqual(['Canvas expects the status "Duplicate"; the database has no such option.']);
-    expect(r.errors).toContain(r.statusMismatches[0]);
-    expect(formatNotionCheck(r)).toContain(`✗ ${r.statusMismatches[0]}`);
+    expect(r.errors).toEqual([]);
+    expect(notionCheckFailed(r)).toBe(true);
+    expect(formatNotionCheck(r).filter((l) => l === `✗ ${r.statusMismatches[0]}`)).toHaveLength(1);
   });
 
   it('fails when the database has a status Canvas does not know (A10)', async () => {
     const props = { ...allProps, Status: { type: 'status', status: { options: [...statusOptions, { name: 'Blocked' }] } } };
     const r = await runNotionCheck(fakeClient({ getDataSource: jest.fn(async () => ({ title: [], properties: props })) }), settings, { probeWrites: false });
     expect(r.statusMismatches).toEqual(['The database status "Blocked" is unknown to Canvas (it would show as Open).']);
-    expect(r.errors).toContain(r.statusMismatches[0]);
+    expect(r.errors).toEqual([]);
+    expect(notionCheckFailed(r)).toBe(true);
   });
 
   it('reports a column whose Notion type is not what Canvas reads, e.g. Status as select', async () => {
@@ -159,6 +164,28 @@ describe('runNotionCheck', () => {
     );
     expect(r403).toMatchObject({ canInsert: true, canComment: false });
     expect(r403.errors[0]).toMatch(/refused commenting.*403/);
+  });
+
+  it('does not count a clean result as failed, and counts an unstructured error', () => {
+    const base = {
+      configured: true,
+      reachable: true,
+      botName: null,
+      workspaceName: null,
+      dataSourceTitle: null,
+      canRead: true,
+      canInsert: false,
+      canComment: false,
+      maxUploadBytes: null,
+      missingProperties: [],
+      optionalMissing: [],
+      statusMismatches: [],
+      errors: [],
+      probedWrites: false
+    };
+    expect(notionCheckFailed(base)).toBe(false);
+    expect(notionCheckFailed({ ...base, errors: ['x'] })).toBe(true);
+    expect(formatNotionCheck({ ...base, errors: ['x'] })).toContain('✗ x');
   });
 
   it('formats a readable report', () => {

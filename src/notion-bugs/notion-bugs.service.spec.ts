@@ -250,8 +250,9 @@ describe('NotionBugsService.status error line (F38)', () => {
     const out = await service.status(false);
     expect(out.statusMismatches.length).toBeGreaterThan(0);
     expect(out.missingProperties.length).toBeGreaterThan(0);
+    // Asserts on the arrays, not on notion-check's wording, so rewording a line cannot hide a double display.
     for (const line of out.statusMismatches) expect(out.error ?? '').not.toContain(line);
-    expect(out.error ?? '').not.toContain('The database lacks these columns');
+    expect(out.error ?? '').not.toContain(out.missingProperties.join(', '));
   });
   it('still reports an unrelated failure in error', async () => {
     const { service, client: c } = harness();
