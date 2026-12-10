@@ -14,7 +14,7 @@ import { HomologyScreeningStatus } from './job.model';
  * which is `jobs:view-all` only.
  */
 export enum ScreeningRunTrigger {
-  /** Screening on submission, and the KYC path's on-demand screen. */
+  /** Runs written while automatic screening on submission was on; nothing writes one now. */
   SUBMISSION = 'SUBMISSION',
   /** Staff's "Screen". */
   RERUN = 'RERUN'

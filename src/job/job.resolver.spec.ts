@@ -477,14 +477,14 @@ describe('JobResolver.startJobCustomerVerification', () => {
     expect(createVerificationUrl).not.toHaveBeenCalled();
   });
 
-  it('screens a job with no Aclid screen once before minting the link (behaviour 5)', async () => {
+  it('refuses a job with no Aclid screen even with Aclid configured, and never screens it (behaviour 5)', async () => {
     const unscreened = screenedJob();
     delete unscreened.aclidScreening;
-    const { resolver, screenJob, createVerificationUrl } = kycHarness(unscreened);
+    const { resolver, screenJob, isConfigured, createVerificationUrl } = kycHarness(unscreened);
+    isConfigured.mockReturnValue(true);
 
     await expect(resolver.startJobCustomerVerification('job-1', owner)).rejects.toThrow(new BadRequestException('No Aclid screen on this job'));
-    expect(screenJob).toHaveBeenCalledTimes(1);
-    expect(screenJob.mock.calls[0][0]).toBe('job-1');
+    expect(screenJob).not.toHaveBeenCalled();
     expect(createVerificationUrl).not.toHaveBeenCalled();
   });
 

@@ -153,8 +153,9 @@ export interface TestAppOptions {
    */
   realScreeningGate?: boolean;
   /**
-   * Leave `screenJobInBackground` live. Off by default: with AUTO_SCREENING_ENABLED on, every
-   * createJob would start an unawaited screen whose writes race the next test's resetDb.
+   * Leave `screenJobInBackground` live. Off by default. AUTO_SCREENING_ENABLED is off, so this
+   * proves end to end that createJob starts no screen; were it on, every createJob would start an
+   * unawaited screen whose writes race the next test's resetDb.
    */
   backgroundScreening?: boolean;
 }

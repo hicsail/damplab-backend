@@ -39,18 +39,10 @@ describe('acceptance screening gate', () => {
   const runsOf = async (jobId: string): Promise<any[]> =>
     (await gql(ctx, 'staff', `query ($jobId: ID!) { jobScreeningRuns(jobId: $jobId) { trigger triggeredBy completedAt sequenceCount fingerprintVersion customer { status } } }`, { jobId }))
       .jobScreeningRuns;
-  /** The screen createJob starts in the background, awaited so none of its writes outlive the test. */
-  const waitForRun = async (jobId: string): Promise<void> => {
-    for (let i = 0; i < 100; i++) {
-      const runs = await runsOf(jobId);
-      if (runs.length > 0 && runs.every((r) => r.completedAt)) return;
-      await new Promise((resolve) => setTimeout(resolve, 50));
-    }
-    throw new Error(`No completed screening run for job ${jobId}`);
-  };
+  /** A submitted job, then staff's Screen: nothing screens on its own, so every job here is screened explicitly. */
   const submit = async (name?: string): Promise<string> => {
     const { id } = await F.createJob(ctx, 'customer', [workflowInput(serviceId)], name);
-    await waitForRun(id);
+    await F.screenJob(ctx, id);
     return id;
   };
   /** A passed KYC for this job's customer, shaped as runJobKyc writes one against a live Aclid. */
@@ -82,11 +74,17 @@ describe('acceptance screening gate', () => {
   };
   const journalRows = async (): Promise<number> => (await db().collection('jobreviewoperations').countDocuments({})) as number;
 
-  it('submission starts one background SUBMISSION screen with no customer leg (behaviours 2, 4, 6)', async () => {
-    const jobId = await submit();
-    const runs = await runsOf(jobId);
+  it('submission starts no screen: the gate reads NOT_RUN until staff press Screen (behaviours 4, 5)', async () => {
+    const { id } = await F.createJob(ctx, 'customer', [workflowInput(serviceId)]);
+    // createJob's background screen is a no-op with the switch off; give an errant one time to show itself.
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(await runsOf(id)).toHaveLength(0);
+    const message = 'This job has not been screened. Press Screen before accepting it.';
+    expect(await gate(id)).toMatchObject({ state: 'NOT_RUN', message, screenState: 'NOT_RUN', screenMessage: message });
+    await F.screenJob(ctx, id);
+    const runs = await runsOf(id);
     expect(runs).toHaveLength(1);
-    expect(runs[0]).toMatchObject({ trigger: 'SUBMISSION', triggeredBy: null, sequenceCount: 0, fingerprintVersion: 2, customer: null });
+    expect(runs[0]).toMatchObject({ trigger: 'RERUN', sequenceCount: 0, fingerprintVersion: 2, customer: null });
   });
 
   it('a screened job with no KYC is refused with the KYC message; the Screen half reads CLEAR (behaviours 15, 15a)', async () => {
@@ -125,7 +123,7 @@ describe('acceptance screening gate', () => {
     expect((await gate(jobId)).state).toBe('CLEAR');
   });
 
-  it('jobScreeningFreshness reads unchanged after the submission screen (behaviour 7)', async () => {
+  it('jobScreeningFreshness reads unchanged after the Screen button (behaviour 7)', async () => {
     const jobId = await submit();
     const data = await gql(ctx, 'staff', `query ($jobId: ID!) { jobScreeningFreshness(jobId: $jobId) { changedSinceLastScreen lastScreenedAt } }`, { jobId });
     expect(data.jobScreeningFreshness.changedSinceLastScreen).toBe(false);
@@ -208,7 +206,7 @@ describe('acceptance screening gate', () => {
       overridden: false,
       gateState: 'CLEAR',
       gateMessage: null,
-      screen: { status: 'UNAVAILABLE', trigger: 'SUBMISSION', sequenceCount: 0, unscreenedNoteCount: 0, aclidHomologyStatus: 'UNAVAILABLE' },
+      screen: { status: 'UNAVAILABLE', trigger: 'RERUN', sequenceCount: 0, unscreenedNoteCount: 0, aclidHomologyStatus: 'UNAVAILABLE' },
       kyc: { state: 'CURRENT', status: 'PASSED', verdict: 'no_issues_found', fromJobId: null, triggeredBy: 'Seeded', email: 'client@bu.test' }
     });
     expect(records[0].acceptedAt).toEqual(expect.any(String));

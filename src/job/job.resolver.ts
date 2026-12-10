@@ -32,7 +32,7 @@ import { WorkflowNodeService } from '../workflow/services/node.service';
 import { JobFeedStatus } from './job-feed-status.model';
 import { ActivityService } from '../activity/activity.service';
 import { ActivityEventType } from '../activity/activity-event.model';
-import { JobScreeningService } from './job-screening.service';
+import { AUTO_SCREENING_ENABLED, JobScreeningService } from './job-screening.service';
 import { AddWorkflowInput, AddWorkflowInputFull, AddWorkflowInputPipe } from '../workflow/dtos/add-workflow.input';
 import { JobVersion, JobVersionAuthorRole } from '../job-version/job-version.model';
 import { jobVersionAuthorOrg } from '../job-version/author-org';
@@ -420,15 +420,16 @@ export class JobResolver {
   }
 
   /**
-   * A verification URL needs the job's Aclid screen. Automatic screening is on, so a job that
-   * still has no screen is screened once, here, and the id used if Aclid stored one. With Aclid
-   * unconfigured nothing is spent: the job is refused.
+   * A verification URL needs the job's Aclid screen. While AUTO_SCREENING_ENABLED is off (it is),
+   * staff's Screen is what creates one, so a job without a screen is refused here: this never
+   * spends Aclid calls or writes a screening run. Were automatic screening on, a job that still
+   * has no screen would be screened once, now, and the id used if Aclid stored one.
    */
   private async ensureAclidScreen(job: Job, user: User): Promise<{ job: Job; screening: AclidScreening; screenId: string }> {
     if (job.aclidScreening?.screenId) {
       return { job, screening: job.aclidScreening, screenId: job.aclidScreening.screenId };
     }
-    if (!this.aclidService.isConfigured?.()) {
+    if (!AUTO_SCREENING_ENABLED || !this.aclidService.isConfigured?.()) {
       throw new BadRequestException('No Aclid screen on this job');
     }
     await this.jobScreeningService.screenJob(String((job as { _id?: unknown })._id), user.sub ?? '');

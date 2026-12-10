@@ -69,11 +69,12 @@ import { extractSequenceRecords } from './sequence-file.util';
 import { columnSlugs, fileRecordSliceName, multiValueSliceName, screeningSliceName, tableCellSliceName } from './job-screening-name.util';
 
 /**
- * Submission and resubmission start a screen in the background when this is true. It is on.
- * Customers never see screening, so nothing on the client page pairs with it. A screen never
- * posts a customer: KYC is separate and never automatic.
+ * Submission and resubmission start a screen in the background when this is true. It is off:
+ * nothing screens on its own, only staff's **Screen** does. Customers never see screening, so
+ * nothing on the client page pairs with it. A screen never posts a customer: KYC is separate
+ * and never automatic.
  */
-export const AUTO_SCREENING_ENABLED = true;
+export const AUTO_SCREENING_ENABLED = false;
 
 export interface ScreenJobOptions {
   trigger?: ScreeningRunTrigger;
@@ -93,8 +94,8 @@ export interface ScreenJobOptions {
  * SecureDNA's alone but still creates an Aclid screen when Aclid is keyed,
  * because the customer's verification hangs off a screen.
  *
- * Screening starts on submission (`screenJobInBackground`) and with staff's **Screen**. KYC, Aclid's
- * per-customer check, is separate and never automatic. Screening is never
+ * Screening starts only with staff's **Screen** (`screenJobInBackground`, the submission hook, is
+ * switched off by `AUTO_SCREENING_ENABLED`). KYC, Aclid's per-customer check, is separate and never automatic. Screening is never
  * awaited by a customer-facing caller — a slow or unreachable provider must not be able to
  * hold up a customer's checkout. That is the whole reason the job carries an IN_PROGRESS state.
  */

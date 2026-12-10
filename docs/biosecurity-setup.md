@@ -1,7 +1,7 @@
 # Biosecurity screening: setup
 
-What a server needs before the job page's Biosecurity card can screen anything. Every job is screened
-automatically when it is submitted or resubmitted. Staff press **Screen** to screen it again at any time after submission, and **KYC** to run
+What a server needs before the job page's Biosecurity card can screen anything. Nothing is
+screened on its own: a job is screened only when staff press **Screen** on the job page, at any time after submission, and **KYC** runs
 Aclid's customer check, which never runs on its own.
 
 ## What gets screened

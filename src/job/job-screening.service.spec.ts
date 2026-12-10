@@ -1416,13 +1416,12 @@ describe('Screen without a customer (biosecurity-evaluate-and-tweak behaviours 2
   /** The patch of the last `update` call. */
   const closed = (screeningRuns: any): any => screeningRuns.update.mock.calls[screeningRuns.update.mock.calls.length - 1][1];
 
-  it('AUTO_SCREENING_ENABLED is on: screenJobInBackground opens one SUBMISSION run with nobody named (behaviour 4)', async () => {
+  it('AUTO_SCREENING_ENABLED is off: screenJobInBackground opens no run (behaviour 4)', async () => {
     const { service, screeningRuns } = harness(gibson, { screenSequences: jest.fn(async () => granted) });
     service.screenJobInBackground('job-1', 'user-1');
-    for (let i = 0; i < 20 && screeningRuns.create.mock.calls.length === 0; i++) await new Promise((resolve) => setImmediate(resolve));
-    expect(AUTO_SCREENING_ENABLED).toBe(true);
-    expect(screeningRuns.create).toHaveBeenCalledTimes(1);
-    expect(screeningRuns.create.mock.calls[0][0]).toMatchObject({ trigger: 'SUBMISSION', triggeredBy: null });
+    for (let i = 0; i < 20; i++) await new Promise((resolve) => setImmediate(resolve));
+    expect(AUTO_SCREENING_ENABLED).toBe(false);
+    expect(screeningRuns.create).not.toHaveBeenCalled();
   });
 
   it("a staff Screen posts no customer, stores no customer leg, and leaves the job's customerStatus as it was (behaviour 2)", async () => {
