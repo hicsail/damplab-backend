@@ -19,6 +19,7 @@ import { DampLabService } from '../../src/services/models/damplab-service.model'
 import { SowTextPresetService } from '../../src/sow-preset/sow-text-preset.service';
 import { KeycloakService } from '../../src/keycloak/keycloak.service';
 import { JobScreeningService } from '../../src/job/job-screening.service';
+import { AcceptanceSnapshot } from '../../src/job/screening-acceptance.util';
 import { JobAcceptanceScreeningState } from '../../src/job/screening-run.model';
 
 /**
@@ -143,8 +144,20 @@ export interface TestAppOptions {
   /**
    * Run the real screening gate. Off by default: a spec about SOWs or invoices should not need a
    * screening run to accept a job. Only acceptance-screening.spec.ts turns this on.
+   *
+   * Off, `JobScreeningService.acceptanceSnapshot` is stubbed to a CLEAR gate with no run and no KYC
+   * check behind it. Every gate read goes through that one method: the review path calls it directly,
+   * and `acceptanceScreening` (the resolver, and the review's first check) delegates to it. So an accept
+   * here freezes an acceptance record with both halves null, which is fine because no spec without the
+   * real gate reads records.
    */
   realScreeningGate?: boolean;
+  /**
+   * Leave `screenJobInBackground` live. Off by default. AUTO_SCREENING_ENABLED is off, so this
+   * proves end to end that createJob starts no screen; were it on, every createJob would start an
+   * unawaited screen whose writes race the next test's resetDb.
+   */
+  backgroundScreening?: boolean;
 }
 
 export async function startTestApp(options: TestAppOptions = {}): Promise<TestApp> {
@@ -168,10 +181,20 @@ export async function startTestApp(options: TestAppOptions = {}): Promise<TestAp
 
   const moduleFixture = await builder.compile();
 
+  const screening = moduleFixture.get(JobScreeningService, { strict: false });
   if (!options.realScreeningGate) {
-    const screening = moduleFixture.get(JobScreeningService, { strict: false });
-    screening.acceptanceScreening = async (): Promise<{ state: JobAcceptanceScreeningState; message: null }> => ({ state: JobAcceptanceScreeningState.CLEAR, message: null });
+    screening.acceptanceSnapshot = async (): Promise<AcceptanceSnapshot> => ({
+      gate: {
+        state: JobAcceptanceScreeningState.CLEAR,
+        message: null,
+        screenState: JobAcceptanceScreeningState.CLEAR,
+        screenMessage: null
+      },
+      screen: null,
+      kyc: null
+    });
   }
+  if (!options.backgroundScreening) screening.screenJobInBackground = (): void => undefined;
 
   // Mirrors main.ts: bodyParser off, then an explicit 2mb json limit. The
   // default 100kb ceiling is small enough that a SOW payload can cross it, and
@@ -179,7 +202,10 @@ export async function startTestApp(options: TestAppOptions = {}): Promise<TestAp
   const app = moduleFixture.createNestApplication({ bodyParser: false });
   app.use(json({ limit: '2mb' }));
   app.use(urlencoded({ extended: true, limit: '2mb' }));
-  await app.init();
+  // Listen on 127.0.0.1 explicitly: with no listener, supertest binds each request to
+  // the wildcard address, and that port can already be held on 127.0.0.1 by another
+  // local app, which then answers the request.
+  await app.listen(0, '127.0.0.1');
 
   const connection = app.get<mongoose.Connection>(getConnectionToken());
   return { app, connection };
@@ -225,9 +251,15 @@ export async function gqlRaw<T = any>(testApp: TestApp, actor: ActorName, query:
 
 /** Posts an operation and returns `data`, failing the test on any GraphQL error. */
 export async function gql<T = any>(testApp: TestApp, actor: ActorName, query: string, variables: Record<string, unknown> = {}): Promise<T> {
-  const body = await gqlRaw<T>(testApp, actor, query, variables);
+  const response = await request(testApp.app.getHttpServer()).post('/graphql').set('x-test-user', actor).send({ query, variables });
+  const body = response.body as GqlResponse<T>;
+  const status = response.status;
+  const text = response.text;
   if (body.errors?.length) {
     throw new Error(`GraphQL error as ${actor}: ${body.errors.map((e) => e.message).join('; ')}`);
+  }
+  if (body.data == null) {
+    throw new Error(`GraphQL response as ${actor} had no data (HTTP ${status}): ${text}`);
   }
   return body.data as T;
 }

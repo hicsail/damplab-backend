@@ -1,12 +1,10 @@
 import { HomologyScreeningStatus } from '../job/job.model';
-import { CustomerScreeningStatus } from '../job/screening-run.model';
 import {
   parseHomologyMode,
   homologyStatusFromAclidRegulatory,
   aclidResultsUnread,
   homologyStatusFromAclidScreen,
   customerScreeningStatus,
-  jobCustomerStatusFromLeg,
   customerVerificationState,
   rollupHomologyStatuses,
   isAclidLengthEligible
@@ -172,19 +170,5 @@ describe('customerScreeningStatus (behaviour 4)', () => {
     ['failed', 'escalated', 'FAILED']
   ])('verdict %s with decision %s is %s', (verdict, decision, expected) => {
     expect(customerScreeningStatus(verdict, decision)).toBe(expected);
-  });
-});
-
-describe('jobCustomerStatusFromLeg', () => {
-  it.each([
-    ['PASSED', 'PASSED'],
-    ['FAILED', 'FAILED'],
-    ['IN_PROGRESS', 'IN_PROGRESS'],
-    ['NEEDS_REVIEW', 'IN_PROGRESS'],
-    ['NOT_AVAILABLE', 'UNAVAILABLE'],
-    ['NOT_RUN', 'UNAVAILABLE'],
-    ['UNAVAILABLE', 'UNAVAILABLE']
-  ])('%s stores as %s', (leg, job) => {
-    expect(jobCustomerStatusFromLeg(leg as CustomerScreeningStatus)).toBe(job);
   });
 });

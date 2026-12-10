@@ -25,6 +25,10 @@ export enum ActivityEventType {
   JOB_EDIT_ACCESS_REQUESTED = 'JOB_EDIT_ACCESS_REQUESTED',
   JOB_CANCELLED = 'JOB_CANCELLED',
   JOB_CLOSED = 'JOB_CLOSED',
+  /** Staff-only: an Administrator accepted past a screening or KYC block. */
+  JOB_SCREENING_OVERRIDDEN = 'JOB_SCREENING_OVERRIDDEN',
+  /** Staff-only: a KYC press, or a refresh that changed a check's status. */
+  JOB_KYC_RUN = 'JOB_KYC_RUN',
 
   // Workflow & node
   WORKFLOW_STATE_CHANGED = 'WORKFLOW_STATE_CHANGED',
@@ -109,6 +113,13 @@ export class ActivityEventEntity {
   // ── Idempotency ──
   @Prop({ type: String, required: false })
   operationId?: string;
+
+  /**
+   * Visible only to a caller with jobs:view-all. Read through `jobActivityTimeline` with that
+   * permission and never by the lab-status TV feed. Not a GraphQL field: it is filtered, never shown.
+   */
+  @Prop({ type: Boolean, default: false })
+  staffOnly?: boolean;
 }
 
 export type ActivityEventEntityDocument = ActivityEventEntity & Document;

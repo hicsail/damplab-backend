@@ -15,7 +15,7 @@ import { ACLID_CUSTOMER_POLL_TIMEOUT_MS, ACLID_DETAILS_MAX_MATCHES_PER_REGION, A
  * is a verdict.
  *
  * Aclid authenticates with the raw API key in `Authorization` (no `Bearer`). The key comes from
- * the first non-empty of `ACLID_PROD_API_KEY`, `ACLID_TEST_API_KEY`, then legacy `ACLID_API_KEY`.
+ * the first non-empty of `ACLID_TEST_API_KEY`, then `ACLID_PROD_API_KEY`.
  * Customer screening goes through `POST /v2/customers` and
  * `GET /v2/customers/{requester_id}`. Hosted KYC remains for the customer page:
  * the verification URL is minted per screen by `createVerificationUrl`.
@@ -75,7 +75,7 @@ export interface AclidCreateCustomerArgs {
   name: string;
   company: string;
   email?: string | null;
-  screenId: string;
+  screenId?: string | null;
 }
 
 type JsonObject = Record<string, unknown>;
@@ -172,8 +172,8 @@ function remainingMs(deadline: number): number {
   return Math.max(1, Math.min(ACLID_REQUEST_TIMEOUT_MS, deadline - Date.now()));
 }
 
-/** Key variables in precedence order: production wins, then the test key, then the legacy name. */
-export const ACLID_KEY_VARIABLES = ['ACLID_PROD_API_KEY', 'ACLID_TEST_API_KEY', 'ACLID_API_KEY'] as const;
+/** Key variables in precedence order: the test key wins, then the production key. No other name is read. */
+export const ACLID_KEY_VARIABLES = ['ACLID_TEST_API_KEY', 'ACLID_PROD_API_KEY'] as const;
 export type AclidKeyVariable = typeof ACLID_KEY_VARIABLES[number];
 
 /** The first non-empty (trimmed) Aclid key and the variable it came from, or null when none is set. */
@@ -355,9 +355,12 @@ export class AclidService implements OnModuleInit {
     return url;
   }
 
-  /** `POST /v2/customers` — start sanctions / watchlist screening of one customer, tied to a screen. */
+  /** `POST /v2/customers` — start sanctions / watchlist screening of one customer. `screenId` is optional: it ties the check to a screen when the job has one. */
   async createCustomer(args: AclidCreateCustomerArgs): Promise<{ requesterId: string; status: string }> {
-    const body: JsonObject = { name: args.name, company: args.company, screen_id: args.screenId };
+    const body: JsonObject = { name: args.name, company: args.company };
+    if (args.screenId?.trim()) {
+      body.screen_id = args.screenId.trim();
+    }
     if (args.email?.trim()) {
       body.email = args.email.trim();
     }

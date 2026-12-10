@@ -8,6 +8,7 @@ import { JobVersion, JobVersionAuthorRole } from '../job-version/job-version.mod
 import { JobVersionService } from '../job-version/job-version.service';
 import { SOWStatus } from '../sow/sow.model';
 import { SOWService } from '../sow/sow.service';
+import { LEGACY_OVERRIDE_NOTE } from './screening-override-redaction.util';
 import { ActivityService } from '../activity/activity.service';
 import { ActivityEventType } from '../activity/activity-event.model';
 import { CancelJobInput, JobReviewDecision, RejectJobReviewInput, RequestJobEditAccessInput, RespondToJobReviewInput, ReviewJobInput, WithdrawJobInput } from './dto/review-job.input';
@@ -17,7 +18,8 @@ import { JobReviewCommandKind, JobReviewOperation, JobReviewOperationDocument, J
 import { isJobMember } from './job-membership';
 import { jobVersionAuthorOrg } from '../job-version/author-org';
 import { JobScreeningService } from './job-screening.service';
-import { JobAcceptanceScreeningState } from './screening-run.model';
+import { JobAcceptanceScreening, JobAcceptanceScreeningState } from './screening-run.model';
+import { ScreeningAcceptanceService } from './screening-acceptance.service';
 
 export interface JobReviewActor {
   sub: string;
@@ -49,8 +51,8 @@ interface OperationIdentity {
   screeningOverride?: boolean;
 }
 
-/** What history and activity call an acceptance the screening override let through. */
-export const ACCEPTED_WITH_OVERRIDE = 'Accepted with screening override';
+/** What history and activity called an acceptance the override let through, before it became staff-only. Legacy rows only: nothing writes it now. */
+export const ACCEPTED_WITH_OVERRIDE = LEGACY_OVERRIDE_NOTE;
 
 interface ReviewMapping {
   action: CustomerActionRequired;
@@ -68,13 +70,18 @@ export class JobReviewService {
     @Inject(forwardRef(() => SOWService))
     private readonly sowService: SOWService,
     private readonly activityService: ActivityService,
-    private readonly jobScreeningService: JobScreeningService
+    private readonly jobScreeningService: JobScreeningService,
+    private readonly screeningAcceptances: ScreeningAcceptanceService
   ) {}
+
+  /** The gate's refusal message, or null when screening lets this job be accepted. */
+  private refusalOf(gate: JobAcceptanceScreening): string | null {
+    return gate.state === JobAcceptanceScreeningState.CLEAR || gate.state === JobAcceptanceScreeningState.NOT_REQUIRED ? null : gate.message ?? 'Screening has not cleared this job.';
+  }
 
   /** The gate's refusal message, or null when screening lets this job be accepted. Never throws. */
   private async acceptanceRefusal(job: Job): Promise<string | null> {
-    const gate = await this.jobScreeningService.acceptanceScreening(job);
-    return gate.state === JobAcceptanceScreeningState.CLEAR || gate.state === JobAcceptanceScreeningState.NOT_REQUIRED ? null : gate.message ?? 'Screening has not cleared this job.';
+    return this.refusalOf(await this.jobScreeningService.acceptanceScreening(job));
   }
 
   private normalizeOperationId(value: string): string {
@@ -375,14 +382,25 @@ export class JobReviewService {
       // Checked again here, not only at creation: a pending operation can be resumed after
       // a crash, and screening can have gone stale in between. Operations already applied
       // returned above and are never re-checked.
-      const refusal = await this.acceptanceRefusal(job);
+      // One read decides and records: the snapshot's gate is the refusal, and its run and KYC check are
+      // what the acceptance record freezes. A re-accept of an ACCEPTED job is not gated and keeps no record.
+      const snapshot = await this.jobScreeningService.acceptanceSnapshot(job);
+      const refusal = this.refusalOf(snapshot.gate);
+      const progress: Partial<JobReviewOperation> = {};
       if (refusal && operation.screeningOverrideRequested) {
         // Recorded only when the override changed the outcome: overriding a cleared job is a plain accept.
-        await this.updateOperationProgress(operation, { screeningOverridden: true });
+        progress.screeningOverridden = true;
+        progress.screeningOverrideMessage = refusal;
       } else if (refusal) {
         await this.casOperationStatus(operation, JobReviewOperationStatus.PENDING, JobReviewOperationStatus.CONFLICTED);
         throw new BadRequestException(refusal);
+      } else if (operation.screeningOverridden) {
+        // A resume after a failed job write, with a gate that has cleared since: the override changed nothing, so the record must not read overridden.
+        progress.screeningOverridden = false;
+        progress.screeningOverrideMessage = null;
       }
+      if ([JobState.SUBMITTED, JobState.CHANGES_REQUESTED].includes(operation.originalState)) progress.screeningSnapshot = snapshot;
+      if (Object.keys(progress).length > 0) await this.updateOperationProgress(operation, progress);
     }
 
     let target: Record<string, unknown>;
@@ -471,7 +489,7 @@ export class JobReviewService {
         job,
         JobState.ACCEPTED,
         { role: JobVersionAuthorRole.STAFF, sub: operation.actorSub, name: operation.actorName, org: operation.actorOrg },
-        operation.screeningOverridden ? ACCEPTED_WITH_OVERRIDE : 'Accepted',
+        'Accepted',
         operation.operationId,
         version.workflows
       );
@@ -515,8 +533,7 @@ export class JobReviewService {
 
   private async writeReviewActivity(operation: JobReviewOperation): Promise<void> {
     if (operation.activityWrittenAt) return;
-    const accepted = operation.screeningOverridden ? ACCEPTED_WITH_OVERRIDE : 'Accepted';
-    const decision = operation.decision === JobReviewDecision.ACCEPT ? accepted : this.reviewMapping(operation.decision as Exclude<JobReviewDecision, JobReviewDecision.ACCEPT>).heading;
+    const decision = operation.decision === JobReviewDecision.ACCEPT ? 'Accepted' : this.reviewMapping(operation.decision as Exclude<JobReviewDecision, JobReviewDecision.ACCEPT>).heading;
     await this.activityService.createEventIdempotent({
       type: ActivityEventType.JOB_REVIEWED,
       operationId: `JOB_REVIEWED:${operation.operationId}`,
@@ -524,7 +541,41 @@ export class JobReviewService {
       actorDisplayName: operation.actorName,
       jobId: operation.jobId
     });
+    // The customer reads "Accepted"; the override itself is for staff.
+    if (operation.screeningOverridden) {
+      await this.activityService.createEventIdempotent({
+        type: ActivityEventType.JOB_SCREENING_OVERRIDDEN,
+        operationId: `JOB_SCREENING_OVERRIDDEN:${operation.operationId}`,
+        message: `Accepted with screening override: ${operation.screeningOverrideMessage ?? 'screening had not cleared'}`,
+        actorDisplayName: operation.actorName,
+        jobId: operation.jobId,
+        staffOnly: true
+      });
+    }
     await this.updateOperationProgress(operation, { activityWrittenAt: new Date() });
+  }
+
+  /**
+   * The acceptance record, once per accepted operation. Runs only in FINALIZING, so a compensated
+   * acceptance leaves none. An operation with no snapshot (a re-accept, another decision, or one journaled
+   * before the record existed) writes nothing.
+   */
+  private async writeScreeningAcceptance(operation: JobReviewOperation, job: Job): Promise<void> {
+    if (operation.screeningAcceptanceWrittenAt || !operation.screeningSnapshot) return;
+    const { gate, screen, kyc } = operation.screeningSnapshot;
+    await this.screeningAcceptances.createIdempotent({
+      jobId: operation.jobId,
+      operationId: operation.operationId,
+      acceptedAt: job.acceptedAt ?? operation.jobWrittenAt ?? new Date(),
+      acceptedByName: operation.actorName,
+      acceptedJobVersionNumber: operation.selectedAcceptedVersionNumber ?? null,
+      overridden: operation.screeningOverridden === true,
+      gateState: gate.state,
+      gateMessage: gate.message ?? null,
+      screen,
+      kyc
+    });
+    await this.updateOperationProgress(operation, { screeningAcceptanceWrittenAt: new Date() });
   }
 
   private async writeResponseHistory(operation: JobReviewOperation, job: Job): Promise<void> {
@@ -622,6 +673,7 @@ export class JobReviewService {
       }
       throw new ConflictException('This review operation is not eligible for finalization.');
     }
+    await this.writeScreeningAcceptance(operation, job);
     await this.writeReviewHistory(operation, job);
     await this.writeReviewPublication(operation);
     await this.writeReviewComment(operation);

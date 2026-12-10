@@ -14,6 +14,7 @@ export interface NewScreeningRun {
   skippedCount: number;
   sequences: ScreeningRunSequence[];
   fingerprint: string | null;
+  fingerprintVersion: number | null;
 }
 
 export interface ScreeningRunPatch {
@@ -27,6 +28,7 @@ export interface ScreeningRunPatch {
   secureDna?: ScreeningRunSecureDnaLeg | null;
   customer?: ScreeningRunCustomerLeg | null;
   unscreenedNotes?: string[];
+  sequenceTextNote?: string | null;
 }
 
 /** Storage for `screening_runs`. Writes come from JobScreeningService; reads from ScreeningRunResolver. */
@@ -50,13 +52,6 @@ export class ScreeningRunService {
     await this.model.updateOne({ _id: id }, { $set: set }).exec();
   }
 
-  /** The customer leg field by field (`customer.<key>`), so a refresh never wipes what it does not know. */
-  async updateCustomerLeg(id: string, leg: Partial<ScreeningRunCustomerLeg>): Promise<void> {
-    const set: Record<string, unknown> = {};
-    for (const [key, value] of Object.entries(leg)) set[`customer.${key}`] = value;
-    await this.model.updateOne({ _id: id }, { $set: set }).exec();
-  }
-
   /** Newest first, without the raw reports (Aclid's and the customer's) and the per-sequence details: the dropdown needs none. */
   async findForJob(jobId: string): Promise<ScreeningRun[]> {
     if (!mongoose.isValidObjectId(jobId)) return [];
@@ -67,6 +62,16 @@ export class ScreeningRunService {
   async findNewestForJob(jobId: string): Promise<ScreeningRun | null> {
     if (!mongoose.isValidObjectId(jobId)) return null;
     return this.model.findOne({ jobId }).select({ 'aclid.raw': 0, 'aclid.details': 0, 'customer.raw': 0 }).sort({ startedAt: -1 }).exec();
+  }
+
+  /** The latest completed run of a job, without the raw reports. */
+  async findNewestCompletedForJob(jobId: string): Promise<ScreeningRun | null> {
+    if (!mongoose.isValidObjectId(jobId)) return null;
+    return this.model
+      .findOne({ jobId, completedAt: { $ne: null } })
+      .select({ 'aclid.raw': 0, 'aclid.details': 0, 'customer.raw': 0 })
+      .sort({ startedAt: -1 })
+      .exec();
   }
 
   async findById(id: string): Promise<ScreeningRun | null> {

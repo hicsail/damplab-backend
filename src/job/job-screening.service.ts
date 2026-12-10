@@ -1,6 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import mongoose from 'mongoose';
-import { AclidScreening, HomologyScreening, HomologyScreeningStatus, Job } from './job.model';
+import { AclidScreening, HomologyScreening, HomologyScreeningStatus, Job, JobState } from './job.model';
 import { JobService } from './job.service';
 import { WorkflowService } from '../workflow/workflow.service';
 import { WorkflowNodeService } from '../workflow/services/node.service';
@@ -17,20 +17,44 @@ import {
   effectiveAclidRegulatoryStatus,
   homologyStatusFromAclidScreen,
   isAclidLengthEligible,
-  jobCustomerStatusFromLeg,
   parseHomologyMode,
   rollupHomologyStatuses
 } from '../aclid/aclid-status.util';
 import { getMultiValueParamIds } from '../workflow/utils/form-data.util';
 import { WorkflowParameterFilesService } from '../workflow/services/workflow-parameter-files.service';
 import { ScreeningRunPatch, ScreeningRunService } from './screening-run.service';
-import { CustomerScreeningStatus, JobAcceptanceScreening, JobAcceptanceScreeningState, ScreeningRunAclidLeg, ScreeningRunCustomerLeg, ScreeningRunTrigger } from './screening-run.model';
+import {
+  CustomerScreeningStatus,
+  JobAcceptanceScreening,
+  JobAcceptanceScreeningState,
+  JobScreeningFreshness,
+  ScreeningRunAclidLeg,
+  ScreeningRunCustomerLeg,
+  ScreeningRunTrigger
+} from './screening-run.model';
 import { fitAclidLeg } from './screening-run.util';
-import { ACCEPTANCE_MESSAGES, decideAcceptanceScreening, isAcceptanceGatedState } from './screening-acceptance.util';
+import { KycCheckService } from './kyc-check.service';
+import { ActivityService } from '../activity/activity.service';
+import { ActivityEventType } from '../activity/activity-event.model';
+import { JobKyc, JobKycState, KycCheck } from './kyc-check.model';
+import { decideJobKycState, kycCustomerEmail, kycMessage, kycDetailsFingerprint } from './job-kyc.util';
+import { ACCEPTANCE_MESSAGES, AcceptanceSnapshot, decideAcceptanceScreening, isAcceptanceGatedState, screenSnapshot } from './screening-acceptance.util';
+import type { ScreeningAcceptanceKyc } from './screening-acceptance.model';
+import { ScreeningRunSequenceService } from './screening-run-sequence.service';
 import { headerIndexesFor, readTableRecords, TABLE_FILE_MAX_BYTES, TableRecords } from '../workflow/utils/table-file';
 import { TABLE_UPLOAD_KEY_PREFIX } from '../workflow/utils/table-answers';
 import { fileRecord, flattenValues, hasParentSegment, isTableType, sampleSheetKeyOf } from '../workflow/utils/sample-sheet.util';
-import { computeScreeningFingerprint, FlaggedAnswer, flaggedAnswerValue, normalizeScreeningFields, screeningCustomerDetails } from './screening-fingerprint.util';
+import {
+  computeAnswersFingerprint,
+  computeScreeningFingerprint,
+  FlaggedAnswer,
+  flaggedAnswerValue,
+  normalizeScreeningFields,
+  runFingerprintMatches,
+  SCREENING_FINGERPRINT_VERSION,
+  ScreeningFingerprints,
+  screeningCustomerDetails
+} from './screening-fingerprint.util';
 import {
   FlaggedParam,
   isScreenedParameter,
@@ -46,8 +70,9 @@ import { columnSlugs, fileRecordSliceName, multiValueSliceName, screeningSliceNa
 
 /**
  * Submission and resubmission start a screen in the background when this is true. It is off:
- * staff's "Run screening" / "Rerun screening" is what starts screening, and the only trigger
- * that also runs the customer leg. Customers never see screening, so nothing on the client page pairs with it.
+ * nothing screens on its own, only staff's **Screen** does. Customers never see screening, so
+ * nothing on the client page pairs with it. A screen never posts a customer: KYC is separate
+ * and never automatic.
  */
 export const AUTO_SCREENING_ENABLED = false;
 
@@ -67,9 +92,10 @@ export interface ScreenJobOptions {
  * Aclid that produced no verdict; `both` runs them independently and rolls the
  * two verdicts into one Homology row; `securedna` keeps the Homology row
  * SecureDNA's alone but still creates an Aclid screen when Aclid is keyed,
- * because the customer leg and the customer's verification both hang off a screen.
+ * because the customer's verification hangs off a screen.
  *
- * While AUTO_SCREENING_ENABLED is off, staff's rerun starts screening. Screening is never
+ * Screening starts only with staff's **Screen** (`screenJobInBackground`, the submission hook, is
+ * switched off by `AUTO_SCREENING_ENABLED`). KYC, Aclid's per-customer check, is separate and never automatic. Screening is never
  * awaited by a customer-facing caller — a slow or unreachable provider must not be able to
  * hold up a customer's checkout. That is the whole reason the job carries an IN_PROGRESS state.
  */
@@ -85,7 +111,10 @@ export class JobScreeningService {
     private readonly secureDnaService: SecureDnaService,
     private readonly aclidService: AclidService,
     private readonly files: WorkflowParameterFilesService,
-    private readonly screeningRuns: ScreeningRunService
+    private readonly screeningRuns: ScreeningRunService,
+    private readonly kycChecks: KycCheckService,
+    private readonly activityService: ActivityService,
+    private readonly sequenceTexts: ScreeningRunSequenceService
   ) {}
 
   /**
@@ -158,31 +187,170 @@ export class JobScreeningService {
    * a check that cannot be made reads as NOT_PASSED, so the gate fails closed.
    */
   async acceptanceScreening(job: Job): Promise<JobAcceptanceScreening> {
-    try {
-      if (!isAcceptanceGatedState(job.state)) return decideAcceptanceScreening({ jobState: job.state, newestRun: null, currentFingerprint: '' });
-      const newestRun = await this.screeningRuns.findNewestForJob(String(job._id));
-      const currentFingerprint = await this.screeningFingerprint(job);
-      return decideAcceptanceScreening({ jobState: job.state, newestRun, currentFingerprint });
-    } catch (error) {
-      // Fails closed: a check that cannot be made must not read as a pass.
-      this.logger.error(`Could not check acceptance screening for job ${String(job?._id)}: ${messageOf(error)}`);
-      return { state: JobAcceptanceScreeningState.NOT_PASSED, message: ACCEPTANCE_MESSAGES.CHECK_FAILED };
-    }
+    return (await this.acceptanceSnapshot(job)).gate;
   }
 
   /**
-   * A fingerprint of what a screen would cover: every flagged answer that has a value, and the
-   * customer details sent to Aclid. A table is fingerprinted by file key and name, never read,
-   * plus its screening columns: adding one changes what a screen sends.
-   * A thrown read propagates; callers decide.
+   * The gate and what it was decided on, from one set of reads: the newest run and the effective
+   * KYC check are read once, decided on, and copied. Refresh results updates both in place, so the
+   * acceptance record is taken from this, never from a second read. Never throws; fails closed with
+   * both halves null.
    */
-  async screeningFingerprint(job: Job): Promise<string> {
+  async acceptanceSnapshot(job: Job): Promise<AcceptanceSnapshot> {
+    try {
+      if (!isAcceptanceGatedState(job.state)) {
+        const gate = decideAcceptanceScreening({ jobState: job.state, newestRun: null, currentFingerprints: { legacy: '', answers: '' }, kycState: JobKycState.NONE });
+        return { gate, screen: null, kyc: null };
+      }
+      const newestRun = await this.screeningRuns.findNewestForJob(String(job._id));
+      const currentFingerprints = await this.screeningFingerprints(job);
+      const { state: kycState, check } = await this.effectiveKyc(job);
+      const gate = decideAcceptanceScreening({ jobState: job.state, newestRun, currentFingerprints, kycState, kycStatus: check?.status ?? null, kycNoEmail: !kycCustomerEmail(job) });
+      return { gate, screen: newestRun ? screenSnapshot(newestRun) : null, kyc: check ? await this.kycSnapshot(job, kycState, check) : null };
+    } catch (error) {
+      // Fails closed: a check that cannot be made must not read as a pass.
+      this.logger.error(`Could not check acceptance screening for job ${String(job?._id)}: ${messageOf(error)}`);
+      const gate = {
+        state: JobAcceptanceScreeningState.NOT_PASSED,
+        message: ACCEPTANCE_MESSAGES.CHECK_FAILED,
+        screenState: JobAcceptanceScreeningState.NOT_PASSED,
+        screenMessage: ACCEPTANCE_MESSAGES.CHECK_FAILED
+      };
+      return { gate, screen: null, kyc: null };
+    }
+  }
+
+  /** The check as the acceptance record keeps it, naming the source job when another job's check covers this customer. */
+  private async kycSnapshot(job: Job, state: JobKycState, check: KycCheck): Promise<ScreeningAcceptanceKyc> {
+    const fromJobId = String(check.jobId) === String(job._id) ? null : String(check.jobId);
+    return {
+      checkId: String(check._id),
+      state,
+      status: check.status,
+      verdict: check.verdict ?? null,
+      decisionStatus: check.decisionStatus ?? null,
+      startedAt: check.startedAt,
+      completedAt: check.completedAt ?? null,
+      triggeredBy: check.triggeredBy ?? null,
+      fromJobId,
+      fromJobName: fromJobId ? await this.sourceJobName(fromJobId) : null,
+      name: check.name ?? '',
+      company: check.company ?? '',
+      email: check.email ?? null
+    };
+  }
+
+  /** A name that cannot be read is null: it must not fail the gate. */
+  private async sourceJobName(jobId: string): Promise<string | null> {
+    try {
+      return (await this.jobService.findById(jobId))?.name ?? null;
+    } catch (error) {
+      this.logger.warn(`Could not read the name of job ${jobId} for an acceptance record: ${messageOf(error)}`);
+      return null;
+    }
+  }
+
+  /** Every flagged answer that has a value, with a Table's screening columns. A thrown read propagates. */
+  private async flaggedAnswers(job: Job): Promise<FlaggedAnswer[]> {
     const answers: FlaggedAnswer[] = [];
     for await (const { nodeId, param, value } of this.flaggedParameters(job)) {
       const values = flaggedAnswerValue(param.type, value);
       if (values.length > 0) answers.push({ nodeId, paramId: param.id, values, screeningFields: isTableType(param.type) ? normalizeScreeningFields(param.screeningFields) : [] });
     }
-    return computeScreeningFingerprint(answers, screeningCustomerDetails(job));
+    return answers;
+  }
+
+  /** Both fingerprints of what a screen would cover, from one pass over the flagged answers. A thrown read propagates. */
+  async screeningFingerprints(job: Job): Promise<ScreeningFingerprints> {
+    const answers = await this.flaggedAnswers(job);
+    return { legacy: computeScreeningFingerprint(answers, screeningCustomerDetails(job)), answers: computeAnswersFingerprint(answers) };
+  }
+
+  /**
+   * A fingerprint of what a screen would cover: every flagged answer that has a value. Customer
+   * details are not part of it (version 2). A table is fingerprinted by file key and name, never read,
+   * plus its screening columns: adding one changes what a screen sends.
+   * A thrown read propagates; callers decide.
+   */
+  async screeningFingerprint(job: Job): Promise<string> {
+    return computeAnswersFingerprint(await this.flaggedAnswers(job));
+  }
+
+  /**
+   * Whether screened values changed since the newest completed screen, and when that screen started.
+   * A job still being created, or never screened, reads unchanged. A thrown read propagates.
+   */
+  async screeningFreshness(job: Job): Promise<JobScreeningFreshness> {
+    const unchanged = { changedSinceLastScreen: false, lastScreenedAt: null };
+    if (job.state === JobState.CREATING) return unchanged;
+    const run = await this.screeningRuns.findNewestCompletedForJob(String(job._id));
+    if (!run) return unchanged;
+    return { changedSinceLastScreen: !runFingerprintMatches(run, await this.screeningFingerprints(job)), lastScreenedAt: run.startedAt };
+  }
+
+  /**
+   * The customer's newest KYC check, from any job, and the state it puts this job in. A job with
+   * no owner email has no customer to match, so it reads NONE without a lookup. A read error propagates.
+   */
+  async effectiveKyc(job: Job): Promise<{ check: KycCheck | null; state: JobKycState }> {
+    const email = kycCustomerEmail(job);
+    if (!email) return { check: null, state: JobKycState.NONE };
+    const check = await this.kycChecks.findNewestForEmail(email);
+    return { check, state: decideJobKycState(check, kycDetailsFingerprint(screeningCustomerDetails(job)), new Date()) };
+  }
+
+  /** The job's effective KYC with its message, and the job it came from when another job's check covers this customer. */
+  async jobKyc(job: Job): Promise<JobKyc> {
+    const { check, state } = await this.effectiveKyc(job);
+    const message = state === JobKycState.CURRENT ? null : kycMessage(state, check?.status, !kycCustomerEmail(job));
+    if (!check || String(check.jobId) === String(job._id)) return { state, message, check, fromJobId: null, fromJobName: null };
+    const fromJobId = String(check.jobId);
+    return { state, message, check, fromJobId, fromJobName: (await this.jobService.findById(fromJobId))?.name ?? null };
+  }
+
+  /**
+   * Post this job's customer to Aclid and record the outcome as one KYC check. Never throws on an
+   * Aclid failure: each becomes the check's status. Unconfigured Aclid posts nothing and records NOT_RUN.
+   */
+  async runKyc(job: Job, triggeredBy: string | null): Promise<JobKyc> {
+    const details = screeningCustomerDetails(job);
+    const screenId = job.aclidScreening?.screenId ?? null;
+    const startedAt = new Date();
+    const leg = this.aclidService.isConfigured() ? await this.postCustomer(job, details, screenId) : customerLeg(CustomerScreeningStatus.NOT_RUN, { detail: KYC_NOT_CONFIGURED_DETAIL });
+    await this.kycChecks.create({
+      jobId: String(job._id),
+      customerEmail: kycCustomerEmail(job),
+      ...details,
+      detailsFingerprint: kycDetailsFingerprint(details),
+      screenId,
+      status: leg.status,
+      requesterId: leg.requesterId ?? null,
+      verdict: leg.verdict ?? null,
+      decisionStatus: leg.decisionStatus ?? null,
+      checks: leg.checks ?? null,
+      counts: (leg.counts as Record<string, unknown> | null | undefined) ?? null,
+      raw: (leg.raw as Record<string, unknown> | null | undefined) ?? null,
+      detail: leg.detail ?? null,
+      triggeredBy,
+      startedAt,
+      completedAt: leg.status === CustomerScreeningStatus.IN_PROGRESS ? null : new Date()
+    });
+    await this.recordKycHistory(job, `KYC run: ${kycStatusWords(leg.status)}`, triggeredBy);
+    return this.jobKyc(job);
+  }
+
+  /** Never throws: every failure becomes a leg status. */
+  private async postCustomer(job: Job, details: ReturnType<typeof screeningCustomerDetails>, screenId: string | null): Promise<ScreeningRunCustomerLeg> {
+    let requesterId: string | null = null;
+    try {
+      requesterId = (await this.aclidService.createCustomer({ name: details.name, company: details.company, email: details.email, ...(screenId ? { screenId } : {}) })).requesterId;
+      return customerLegFromRecord(await this.aclidService.pollCustomer(requesterId));
+    } catch (error) {
+      if (error instanceof AclidCustomerPendingError) return { ...customerLegFromRecord(error.customer), status: CustomerScreeningStatus.IN_PROGRESS };
+      if (error instanceof AclidFeatureNotEnabledError) return customerLeg(CustomerScreeningStatus.NOT_AVAILABLE, { requesterId, detail: CUSTOMER_NOT_ENABLED_DETAIL });
+      this.logger.error(`Aclid KYC failed for job ${String(job._id)}: ${messageOf(error)}`);
+      return customerLeg(CustomerScreeningStatus.UNAVAILABLE, { requesterId, detail: messageOf(error) });
+    }
   }
 
   /**
@@ -319,7 +487,7 @@ export class JobScreeningService {
       collection = await this.collectScreeningTargets(job);
     } catch (error) {
       const recorded = await this.unavailable(jobId, 0, `Could not read the job's sequences: ${messageOf(error)}`);
-      await this.finishRun(job, jobId, runId, options, null, { status: recorded.status, detail: recorded.detail ?? null, unscreenedNotes: [recorded.detail ?? ''], sequenceCount: 0 });
+      await this.closeRun(runId, { status: recorded.status, detail: recorded.detail ?? null, unscreenedNotes: [recorded.detail ?? ''], sequenceCount: 0 });
       return recorded;
     }
     const { targets } = collection;
@@ -328,7 +496,6 @@ export class JobScreeningService {
       sequenceCount: targets.length,
       skippedCount: collection.skippedCount
     });
-
     if (targets.length === 0) {
       let aclidRun: ScreeningRunAclidLeg | null = null;
       if (this.aclidService.isConfigured()) {
@@ -353,7 +520,7 @@ export class JobScreeningService {
         sequenceCount: 0,
         detail: 'No screenable DNA sequences on this job'
       });
-      await this.finishRun(job, jobId, runId, options, null, {
+      await this.closeRun(runId, {
         status: recorded.status,
         detail: runDetail(recorded.detail, collection),
         aclid: aclidRun,
@@ -364,7 +531,7 @@ export class JobScreeningService {
     }
     if (targets.length > MAX_SECUREDNA_SEQUENCE_BATCH) {
       const recorded = await this.unavailable(jobId, targets.length, `Too many sequences for one batch (max ${MAX_SECUREDNA_SEQUENCE_BATCH})`);
-      await this.finishRun(job, jobId, runId, options, null, {
+      await this.closeRun(runId, {
         status: recorded.status,
         detail: runDetail(recorded.detail, collection),
         unscreenedNotes: collection.notes,
@@ -372,6 +539,9 @@ export class JobScreeningService {
       });
       return recorded;
     }
+
+    // Texts are kept only for sequences a provider is about to be sent: not for an empty or over-cap batch.
+    await this.keepSequenceTexts(runId, jobId, targets);
 
     const startedAt = new Date();
     await this.record(jobId, { status: HomologyScreeningStatus.IN_PROGRESS, startedAt, sequenceCount: targets.length });
@@ -426,7 +596,7 @@ export class JobScreeningService {
       sequenceCount: secureDna?.sequenceCount ?? aclidLeg?.sequenceCount ?? targets.length,
       detail: details.length ? details.join('; ') : null
     });
-    await this.finishRun(job, jobId, runId, options, aclid?.run.screenId ?? null, {
+    await this.closeRun(runId, {
       status: recorded.status,
       detail: runDetail(recorded.detail, collection),
       unscreenedNotes: collection.notes,
@@ -734,31 +904,62 @@ export class JobScreeningService {
   }
 
   /**
-   * Re-read the newest run's customer leg from Aclid, so a review resolved there clears without a
-   * new screen. Never starts a screen and never throws. A failed read keeps the stored status and
-   * writes only `detail`: an API error, or Aclid switching the check off, must not unblock a leg
-   * that was NEEDS_REVIEW. Resolves the job's `customerStatus` for the leg as stored afterwards.
+   * Re-read the customer's effective KYC check from Aclid, so a review resolved there clears
+   * without a new check. Reads only a check with a requester id that is IN_PROGRESS or NEEDS_REVIEW,
+   * and never posts a customer. A failed read keeps the stored status and writes only `detail`: an
+   * API error, or Aclid switching the check off, must neither unblock nor re-block a customer.
+   * Resolves whether a read was attempted. Throws a KycRefreshError only when the read failed and the failure could not be stored either.
    */
-  async refreshCustomerLeg(jobId: string): Promise<HomologyScreeningStatus> {
+  async refreshKyc(job: Job): Promise<boolean> {
     try {
-      const run = await this.screeningRuns.findNewestForJob(jobId);
-      const stored = run?.customer;
-      if (!run || !stored) return HomologyScreeningStatus.UNAVAILABLE;
-      const runId = String((run as { _id?: unknown })._id);
-      if (!stored.requesterId) return jobCustomerStatusFromLeg(stored.status);
+      const { check } = await this.effectiveKyc(job);
+      if (!check?.requesterId || (check.status !== CustomerScreeningStatus.IN_PROGRESS && check.status !== CustomerScreeningStatus.NEEDS_REVIEW)) return false;
+      const id = String((check as { _id?: unknown })._id);
       try {
-        const leg = customerLegFromRecord(await this.aclidService.getCustomer(stored.requesterId));
-        await this.screeningRuns.updateCustomerLeg(runId, leg);
-        return jobCustomerStatusFromLeg(leg.status);
+        const leg = customerLegFromRecord(await this.aclidService.getCustomer(check.requesterId));
+        await this.kycChecks.update(id, {
+          status: leg.status,
+          requesterId: leg.requesterId ?? check.requesterId,
+          verdict: leg.verdict ?? null,
+          decisionStatus: leg.decisionStatus ?? null,
+          checks: leg.checks ?? null,
+          counts: (leg.counts as Record<string, unknown> | null | undefined) ?? null,
+          raw: (leg.raw as Record<string, unknown> | null | undefined) ?? null,
+          detail: null,
+          ...(leg.status !== CustomerScreeningStatus.IN_PROGRESS && leg.status !== check.status ? { completedAt: new Date() } : {})
+        });
+        if (leg.status !== check.status) await this.recordKycHistory(job, `KYC refreshed: ${kycStatusWords(leg.status)}`, null);
       } catch (error) {
         const detail = messageOf(error);
-        if (!(error instanceof AclidFeatureNotEnabledError)) this.logger.error(`Could not re-read Aclid customer ${stored.requesterId} for job ${jobId}: ${detail}`);
-        await this.screeningRuns.updateCustomerLeg(runId, { detail });
-        return jobCustomerStatusFromLeg(stored.status);
+        if (!(error instanceof AclidFeatureNotEnabledError)) this.logger.error(`Could not re-read Aclid customer ${check.requesterId} for job ${String(job._id)}: ${detail}`);
+        try {
+          await this.kycChecks.update(id, { detail });
+        } catch (writeError) {
+          // Neither the read nor the note of it was stored: say so, rather than let the caller read "nothing to refresh".
+          this.logger.error(`Could not store the KYC refresh failure for job ${String(job._id)}: ${messageOf(writeError)}`);
+          throw new KycRefreshError(`Could not refresh KYC: ${detail}`);
+        }
       }
+      return true;
     } catch (error) {
-      this.logger.error(`Could not refresh the customer leg for job ${jobId}: ${messageOf(error)}`);
-      return HomologyScreeningStatus.UNAVAILABLE;
+      if (error instanceof KycRefreshError) throw error;
+      this.logger.error(`Could not refresh KYC for job ${String(job?._id)}: ${messageOf(error)}`);
+      return false;
+    }
+  }
+
+  /** One staff-only history entry on the job. A failure is logged and never fails the KYC call. */
+  private async recordKycHistory(job: Job, message: string, actor: string | null): Promise<void> {
+    try {
+      await this.activityService.createEvent({
+        type: ActivityEventType.JOB_KYC_RUN,
+        message,
+        actorDisplayName: actor,
+        jobId: String(job._id),
+        staffOnly: true
+      });
+    } catch (error) {
+      this.logger.error(`Could not write the KYC history entry for job ${String(job?._id)}: ${messageOf(error)}`);
     }
   }
 
@@ -770,7 +971,7 @@ export class JobScreeningService {
       const details = aclidResultsUnread(screen, fetched) ? null : fetched;
       const base = written.detail ?? null;
       const fitted = fitAclidLeg({ ...written, details, detail: error ? (base ? `${base}; ${error}` : error) : base });
-      await this.screeningRuns.updateAclidLeg(runId, { details: fitted.details, raw: fitted.raw, detail: fitted.detail });
+      await this.screeningRuns.updateAclidLeg(runId, { ...(details ? { details: fitted.details } : {}), raw: fitted.raw, detail: fitted.detail });
     } catch (error) {
       this.logger.error(`Could not store Aclid details for screen ${screen.id}: ${messageOf(error)}`);
     }
@@ -787,11 +988,26 @@ export class JobScreeningService {
         sequenceCount: 0,
         skippedCount: 0,
         sequences: [],
-        fingerprint
+        fingerprint,
+        fingerprintVersion: SCREENING_FINGERPRINT_VERSION
       });
     } catch (error) {
       this.logger.error(`Could not open a screening run for job ${jobId}: ${messageOf(error)}`);
       return null;
+    }
+  }
+
+  /**
+   * Keep the text each sequence was screened as, apart from the run. Best-effort in its own try/catch:
+   * a failure is logged and noted on the run and never changes the screen's outcome.
+   */
+  private async keepSequenceTexts(runId: string | null, jobId: string, targets: Array<{ name: string; seq: string }>): Promise<void> {
+    if (!runId || targets.length === 0) return;
+    try {
+      await this.sequenceTexts.keep(runId, jobId, targets);
+    } catch (error) {
+      this.logger.error(`Could not keep the sequence text of screening run ${runId}: ${messageOf(error)}`);
+      await this.updateRun(runId, { sequenceTextNote: `Sequence text not kept: ${messageOf(error)}` });
     }
   }
 
@@ -801,37 +1017,6 @@ export class JobScreeningService {
       await this.screeningRuns.update(runId, patch);
     } catch (error) {
       this.logger.error(`Could not update screening run ${runId}: ${messageOf(error)}`);
-    }
-  }
-
-  /**
-   * Close a run. On a staff rerun the customer leg runs first, so the run completes only once it
-   * has settled; a customer-triggered screen never posts a customer and stores no leg.
-   */
-  private async finishRun(job: Job, jobId: string, runId: string | null, options: ScreenJobOptions, screenId: string | null, patch: ScreeningRunPatch): Promise<void> {
-    const customer = options.trigger === ScreeningRunTrigger.RERUN ? await this.runCustomerLeg(job, jobId, screenId) : null;
-    await this.closeRun(runId, { ...patch, customer });
-  }
-
-  /** Post the customer to Aclid against this run's screen and keep the job's `customerStatus` in step. */
-  private async runCustomerLeg(job: Job, jobId: string, screenId: string | null): Promise<ScreeningRunCustomerLeg> {
-    const leg = screenId ? await this.screenCustomer(job, screenId) : customerLeg(CustomerScreeningStatus.NOT_RUN);
-    await this.jobService.setAclidCustomerStatus(jobId, jobCustomerStatusFromLeg(leg.status));
-    return leg;
-  }
-
-  /** Never throws: every failure becomes a leg status. */
-  private async screenCustomer(job: Job, screenId: string): Promise<ScreeningRunCustomerLeg> {
-    let requesterId: string | null = null;
-    try {
-      const { name, company, email } = screeningCustomerDetails(job);
-      requesterId = (await this.aclidService.createCustomer({ name, company, email, screenId })).requesterId;
-      return customerLegFromRecord(await this.aclidService.pollCustomer(requesterId));
-    } catch (error) {
-      if (error instanceof AclidCustomerPendingError) return { ...customerLegFromRecord(error.customer), status: CustomerScreeningStatus.IN_PROGRESS };
-      if (error instanceof AclidFeatureNotEnabledError) return customerLeg(CustomerScreeningStatus.NOT_AVAILABLE, { requesterId, detail: CUSTOMER_NOT_ENABLED_DETAIL });
-      this.logger.error(`Aclid customer screening failed for job ${String(job._id)}: ${messageOf(error)}`);
-      return customerLeg(CustomerScreeningStatus.UNAVAILABLE, { requesterId, detail: messageOf(error) });
     }
   }
 
@@ -863,21 +1048,36 @@ export class JobScreeningService {
     return screening;
   }
 
-  /** `customerStatus` is stored, not resolved, so the UI reads one field. */
+  /**
+   * `customerStatus` is stored, not resolved, so the UI reads one field. Screening never changes it:
+   * the job's stored value is carried, and a job with no Aclid row yet gets the placeholder.
+   */
   private async recordAclid(jobId: string, screening: Omit<AclidScreening, 'customerStatus'>, options: { rerun?: boolean } = {}): Promise<void> {
+    const customerStatus = (await this.jobService.findById(jobId))?.aclidScreening?.customerStatus ?? HomologyScreeningStatus.UNAVAILABLE;
     await this.jobService.setAclidScreening(
       jobId,
-      {
-        ...screening,
-        // Until the customer leg writes it (a staff rerun only).
-        customerStatus: HomologyScreeningStatus.UNAVAILABLE
-      },
+      { ...screening, customerStatus },
       // Only a staff rerun says so: it left no screen, so the job must not keep pointing at the old one.
       options.rerun ? { rerun: true } : undefined
     );
   }
 }
 
+/** A KYC refresh that read nothing and stored nothing; its message is for staff. */
+export class KycRefreshError extends Error {}
+
+const KYC_STATUS_WORDS: Record<CustomerScreeningStatus, string> = {
+  PASSED: 'Passed',
+  FAILED: 'Failed',
+  NEEDS_REVIEW: 'Needs review',
+  IN_PROGRESS: 'In progress',
+  NOT_AVAILABLE: 'Not available',
+  NOT_RUN: 'Not run',
+  UNAVAILABLE: 'Could not complete'
+};
+const kycStatusWords = (status: CustomerScreeningStatus): string => KYC_STATUS_WORDS[status] ?? String(status);
+
+export const KYC_NOT_CONFIGURED_DETAIL = 'Aclid is not configured';
 const CUSTOMER_NOT_ENABLED_DETAIL = 'Customer screening is not enabled for this Aclid account';
 
 /** A customer leg with every field present, so the stored shape is uniform. */

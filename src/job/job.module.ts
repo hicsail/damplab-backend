@@ -23,6 +23,12 @@ import { JobReviewOperation, JobReviewOperationSchema } from './job-review-opera
 import { ScreeningRun, ScreeningRunSchema } from './screening-run.model';
 import { ScreeningRunService } from './screening-run.service';
 import { ScreeningRunResolver } from './screening-run.resolver';
+import { KycCheck, KycCheckSchema } from './kyc-check.model';
+import { ScreeningAcceptance, ScreeningAcceptanceSchema } from './screening-acceptance.model';
+import { ScreeningAcceptanceService } from './screening-acceptance.service';
+import { ScreeningRunSequenceText, ScreeningRunSequenceTextSchema } from './screening-run-sequence.model';
+import { ScreeningRunSequenceService } from './screening-run-sequence.service';
+import { KycCheckService } from './kyc-check.service';
 import { WorkflowParameterFilesService } from '../workflow/services/workflow-parameter-files.service';
 import { NotificationModule } from '../notification/notification.module';
 
@@ -33,7 +39,10 @@ import { NotificationModule } from '../notification/notification.module';
       { name: Comment.name, schema: CommentSchema },
       { name: JobFeedStatusEntity.name, schema: JobFeedStatusEntitySchema },
       { name: JobReviewOperation.name, schema: JobReviewOperationSchema },
-      { name: ScreeningRun.name, schema: ScreeningRunSchema }
+      { name: ScreeningRun.name, schema: ScreeningRunSchema },
+      { name: KycCheck.name, schema: KycCheckSchema },
+      { name: ScreeningAcceptance.name, schema: ScreeningAcceptanceSchema },
+      { name: ScreeningRunSequenceText.name, schema: ScreeningRunSequenceTextSchema }
     ]),
     forwardRef(() => WorkflowModule),
     forwardRef(() => CommentModule),
@@ -56,6 +65,9 @@ import { NotificationModule } from '../notification/notification.module';
     JobScreeningService,
     ScreeningRunService,
     ScreeningRunResolver,
+    KycCheckService,
+    ScreeningAcceptanceService,
+    ScreeningRunSequenceService,
     // Provided here rather than through WorkflowModule, which would close a cycle (see JobVersionModule). Screening reads uploaded Table files.
     WorkflowParameterFilesService
   ],

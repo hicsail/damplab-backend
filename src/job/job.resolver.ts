@@ -17,6 +17,7 @@ import { Workflow } from '../workflow/models/workflow.model';
 import { WorkflowPipe } from '../workflow/workflow.pipe';
 import { AuthRolesGuard } from '../auth/auth.guard';
 import { Roles } from '../auth/roles/roles.decorator';
+import { redactLegacyOverrideVersion } from './screening-override-redaction.util';
 import { Role } from '../auth/roles/roles.enum';
 import { RequirePermission } from '../auth/permissions/permissions.decorator';
 import { hasPermission } from '../auth/permissions/permissions';
@@ -363,18 +364,18 @@ export class JobResolver {
     });
 
     // Deliberately not awaited: SecureDNA is a third party, and a slow or down
-    // synthclient must not be able to hang a customer's checkout. The job
-    // carries IN_PROGRESS until the run records a verdict.
+    // synthclient must not be able to hang a customer's checkout. A no-op while
+    // AUTO_SCREENING_ENABLED is off: a new job has no run until staff press Screen.
     this.jobScreeningService.screenJobInBackground(String(created._id), user.sub);
 
     return created;
   }
 
   /**
-   * Staff-only. Re-run homology screening on an existing job and wait for the
-   * verdict so the Biosecurity card can show it without a second refresh.
-   * Checkout still fires screening in the background; this is the explicit
-   * "Run screening" path.
+   * Staff-only. Screen an existing job again and wait for the verdict so the
+   * Biosecurity card can show it without a second refresh. Submission still
+   * screens nothing on its own; this is staff's **Screen**. A job still being
+   * created is refused: it has not been submitted.
    *
    * The wait is bounded: each provider caps its own call (Aclid at
    * ACLID_POLL_TIMEOUT_MS for the create and every poll together, SecureDNA at
@@ -389,6 +390,7 @@ export class JobResolver {
     if (!job) {
       throw new NotFoundException(`Job with ID ${jobId} not found`);
     }
+    if (job.state === JobState.CREATING) throw new BadRequestException('Submit the job before screening it.');
     await this.jobScreeningService.screenJob(jobId, user.sub, { trigger: ScreeningRunTrigger.RERUN, triggeredBy: user.name || user.email || user.preferred_username || null });
     return (await this.jobService.findById(jobId)) ?? job;
   }
@@ -418,11 +420,10 @@ export class JobResolver {
   }
 
   /**
-   * A verification URL needs the job's Aclid screen. While AUTO_SCREENING_ENABLED is off, staff's
-   * "Run screening" is what creates one, so a job without a screen is refused here: the
-   * customer's call must not spend Aclid calls or write a screening run. Once automatic
-   * screening is on, a job that still has no screen is screened once, now, and the id used if
-   * Aclid stored one.
+   * A verification URL needs the job's Aclid screen. While AUTO_SCREENING_ENABLED is off (it is),
+   * staff's Screen is what creates one, so a job without a screen is refused here: this never
+   * spends Aclid calls or writes a screening run. Were automatic screening on, a job that still
+   * has no screen would be screened once, now, and the id used if Aclid stored one.
    */
   private async ensureAclidScreen(job: Job, user: User): Promise<{ job: Job; screening: AclidScreening; screenId: string }> {
     if (job.aclidScreening?.screenId) {
@@ -443,8 +444,7 @@ export class JobResolver {
   /**
    * Mint Aclid's hosted verification page for this job's screen. The verification itself is
    * Aclid's flow; what is ours is the screen id and where to send the customer afterwards.
-   * Staff's rerun is what creates Aclid customer records, for the customer leg of a screening
-   * run, and never from here.
+   * KYC is what creates Aclid customer records, and never from here.
    */
   @Mutation(() => CustomerVerificationSession, {
     description: "Staff-only (jobs:view-all). Mint an Aclid hosted-KYC session for this job's screen, for staff's Copy verification link."
@@ -468,15 +468,25 @@ export class JobResolver {
    * `rerunJobHomologyScreening`, which is staff-only.
    */
   @Mutation(() => Job, {
-    description: "Re-read this job's Aclid screen and record its current regulatory, verification and decision status. Does not re-screen. Staff-only."
+    description: "Re-read this job's Aclid screen and the customer's in-progress or needs-review KYC check. Never screens and never posts a customer. Staff-only."
   })
   @RequirePermission(Permission.JobsViewAll)
   async refreshJobAclidScreening(@Args('jobId', { type: () => ID }) jobId: string, @CurrentUser() user: User): Promise<Job> {
     const job = await this.jobForVerificationAccess(jobId, user);
+    // The customer's KYC check re-reads on its own: a review resolved at Aclid clears without a new check.
+    let kycRefreshed = false;
+    let kycError: string | null = null;
+    try {
+      kycRefreshed = await this.jobScreeningService.refreshKyc(job);
+    } catch (error) {
+      // The read failed and the failure could not be stored: the screen half may still refresh.
+      kycError = error instanceof Error ? error.message : String(error);
+    }
     const existing = job.aclidScreening;
     const screenId = existing?.screenId;
     if (!existing || !screenId) {
-      throw new BadRequestException('No Aclid screen on this job');
+      if (kycRefreshed) return job;
+      throw new BadRequestException(kycError ?? 'Nothing to refresh on this job');
     }
     const screen = await this.aclidService.getScreen(screenId);
     // The verdict is taken with the screen's per-sequence details in hand: Aclid leaves the
@@ -484,8 +494,6 @@ export class JobResolver {
     // be read has no verdict yet, so it reads In Progress and a later refresh settles it.
     const verdict = await this.jobScreeningService.readAclidVerdict(screen);
     const homologyStatus = verdict.unread ? HomologyScreeningStatus.IN_PROGRESS : verdict.homologyStatus;
-    // Re-read the customer leg Aclid holds: a review resolved there clears without a new screen.
-    const customerStatus = await this.jobScreeningService.refreshCustomerLeg(jobId);
     const verificationCompletedAt = screen.verificationCompletedAt ? new Date(screen.verificationCompletedAt) : null;
     const updated = await this.jobService.setAclidScreening(jobId, {
       ...existing,
@@ -496,8 +504,7 @@ export class JobResolver {
       verificationCompletedAt: verificationCompletedAt && !Number.isNaN(verificationCompletedAt.getTime()) ? verificationCompletedAt : null,
       // Same wording the screening run writes: a verdict clears the line, no
       // verdict names what Aclid did say.
-      detail: verdict.unread ? verdict.detail : homologyStatus === HomologyScreeningStatus.UNAVAILABLE ? `Aclid screen ${screen.status} without a regulatory status` : null,
-      customerStatus
+      detail: verdict.unread ? verdict.detail : homologyStatus === HomologyScreeningStatus.UNAVAILABLE ? `Aclid screen ${screen.status} without a regulatory status` : null
     });
 
     // The run that sent this screen catches up too (biosecurity-update): verdict, raw report, details.
@@ -873,8 +880,9 @@ export class JobResolver {
       });
     }
 
-    // A resubmission is the one transition that can carry changed sequences, so
-    // it re-screens. Same fire-and-forget rule as the original submission.
+    // A resubmission can carry changed sequences, so it would re-screen. Same
+    // fire-and-forget call as on submission, and likewise a no-op while
+    // AUTO_SCREENING_ENABLED is off: staff's Screen creates the run.
     if (wasResubmission) {
       this.jobScreeningService.screenJobInBackground(String(updated._id), user.sub);
     }
@@ -1179,7 +1187,9 @@ export class JobResolver {
   async versions(@Parent() job: Job, @CurrentUser() user: User): Promise<JobVersion[]> {
     const all = await this.jobVersionService.listByJob(String(job._id));
     const isStaff = (user?.realm_access?.roles ?? []).includes(Role.DamplabStaff);
-    return isStaff ? all : JobVersionService.filterVisibleToCustomer(all);
+    // A caller without jobs:view-all never reads the screening override; legacy rows read as a plain acceptance (copies, the database is untouched).
+    const visible = isStaff ? all : JobVersionService.filterVisibleToCustomer(all);
+    return hasPermission(user, Permission.JobsViewAll) ? visible : visible.map(redactLegacyOverrideVersion);
   }
 
   @ResolveField(() => Int, {

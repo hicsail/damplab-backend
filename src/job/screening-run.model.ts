@@ -14,9 +14,9 @@ import { HomologyScreeningStatus } from './job.model';
  * which is `jobs:view-all` only.
  */
 export enum ScreeningRunTrigger {
-  /** Screening on submission (when AUTO_SCREENING_ENABLED is on), and the KYC path's on-demand screen. */
+  /** Runs written while automatic screening on submission was on; nothing writes one now. */
   SUBMISSION = 'SUBMISSION',
-  /** Staff's "Rerun screening". */
+  /** Staff's "Screen". */
   RERUN = 'RERUN'
 }
 registerEnumType(ScreeningRunTrigger, { name: 'ScreeningRunTrigger' });
@@ -227,9 +227,17 @@ export class ScreeningRun {
   @Field(() => String, { nullable: true, description: 'Hash of the screened inputs at the run’s start; a changed job reads STALE' })
   fingerprint?: string | null;
 
+  @Prop({ type: Number, default: null })
+  @Field(() => Int, { nullable: true, description: '2: answers only; absent: legacy (answers plus customer details)' })
+  fingerprintVersion?: number | null;
+
   @Prop({ type: [String], default: [] })
   @Field(() => [String], { description: 'Flagged tables that could not be screened' })
   unscreenedNotes: string[];
+
+  @Prop({ type: String, default: null })
+  @Field(() => String, { nullable: true, description: 'Set when the text of the screened sequences could not be kept; the screen itself is unaffected' })
+  sequenceTextNote?: string | null;
 }
 
 /** Whether the job may be accepted, as far as screening is concerned. */
@@ -250,6 +258,21 @@ export class JobAcceptanceScreening {
 
   @Field(() => String, { nullable: true })
   message?: string | null;
+
+  @Field(() => JobAcceptanceScreeningState, { description: 'The Screen half alone' })
+  screenState: JobAcceptanceScreeningState;
+
+  @Field(() => String, { nullable: true })
+  screenMessage?: string | null;
+}
+
+@ObjectType({ description: 'Whether screened values changed since the newest completed screen' })
+export class JobScreeningFreshness {
+  @Field(() => Boolean)
+  changedSinceLastScreen: boolean;
+
+  @Field(() => Date, { nullable: true })
+  lastScreenedAt: Date | null;
 }
 
 export type ScreeningRunDocument = ScreeningRun & Document;

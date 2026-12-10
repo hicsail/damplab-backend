@@ -1,5 +1,5 @@
 import { HttpException, Logger } from '@nestjs/common';
-import { AclidCustomerPendingError, AclidFeatureNotEnabledError, AclidScreenPendingError, AclidService, mapAclidScreen, resolveAclidApiKey } from './aclid.service';
+import { AclidCustomerPendingError, AclidFeatureNotEnabledError, AclidScreenPendingError, AclidService, mapAclidScreen, resolveAclidApiKey, ACLID_KEY_VARIABLES } from './aclid.service';
 import { ACLID_CUSTOMER_POLL_TIMEOUT_MS } from './aclid.constants';
 
 const LONG_SEQUENCE = 'A'.repeat(32);
@@ -24,7 +24,7 @@ describe('AclidService', () => {
     delete process.env.ACLID_PROD_API_KEY;
     delete process.env.ACLID_TEST_API_KEY;
     delete process.env.ACLID_API_KEY;
-    process.env.ACLID_API_KEY = 'test-key';
+    process.env.ACLID_TEST_API_KEY = 'test-key';
     fetchMock = jest.fn();
     global.fetch = fetchMock as any;
   });
@@ -38,38 +38,39 @@ describe('AclidService', () => {
   });
 
   it('isConfigured is false without a key', () => {
-    delete process.env.ACLID_API_KEY;
+    delete process.env.ACLID_TEST_API_KEY;
     expect(new AclidService().isConfigured()).toBe(false);
   });
 
-  describe('resolveAclidApiKey (biosecurity-tweaks behaviours 1–3)', () => {
-    it('prefers the prod key, then the test key, then the legacy name, trimming each', () => {
-      expect(resolveAclidApiKey({ ACLID_PROD_API_KEY: ' P ', ACLID_TEST_API_KEY: 'T', ACLID_API_KEY: 'L' })).toEqual({ key: 'P', source: 'ACLID_PROD_API_KEY' });
-      expect(resolveAclidApiKey({ ACLID_TEST_API_KEY: 'T', ACLID_API_KEY: 'L' })).toEqual({ key: 'T', source: 'ACLID_TEST_API_KEY' });
-      expect(resolveAclidApiKey({ ACLID_PROD_API_KEY: '  ', ACLID_API_KEY: 'L' })).toEqual({ key: 'L', source: 'ACLID_API_KEY' });
+  describe('resolveAclidApiKey (biosecurity-evaluate-and-tweak behaviour 20)', () => {
+    it('reads the test key, then the prod key, trimming each, and nothing else', () => {
+      expect(ACLID_KEY_VARIABLES).toEqual(['ACLID_TEST_API_KEY', 'ACLID_PROD_API_KEY']);
+      expect(resolveAclidApiKey({ ACLID_TEST_API_KEY: ' T ', ACLID_PROD_API_KEY: 'P' })).toEqual({ key: 'T', source: 'ACLID_TEST_API_KEY' });
+      expect(resolveAclidApiKey({ ACLID_TEST_API_KEY: '  ', ACLID_PROD_API_KEY: 'P' })).toEqual({ key: 'P', source: 'ACLID_PROD_API_KEY' });
       expect(resolveAclidApiKey({})).toBeNull();
+    });
+
+    it('ignores the retired ACLID_API_KEY', () => {
+      expect(resolveAclidApiKey({ ACLID_API_KEY: 'L' })).toBeNull();
     });
   });
 
-  it('sends the prod key whatever else is set (behaviour 1)', async () => {
+  it('sends the test key when both are set (behaviour 20)', async () => {
     process.env.ACLID_PROD_API_KEY = 'P';
-    process.env.ACLID_TEST_API_KEY = 'T';
-    fetchMock.mockResolvedValueOnce({ ok: true, status: 200, text: async () => JSON.stringify({ url: 'https://verify.aclid.bio/x' }) });
-    await new AclidService().createVerificationUrl({ screenId: 'scr_1' });
-    expect(fetchMock.mock.calls[0][1].headers.Authorization).toBe('P');
-  });
-
-  it('sends the test key when it is the only one (behaviour 2)', async () => {
-    delete process.env.ACLID_API_KEY;
     process.env.ACLID_TEST_API_KEY = 'T';
     fetchMock.mockResolvedValueOnce({ ok: true, status: 200, text: async () => JSON.stringify({ url: 'https://verify.aclid.bio/x' }) });
     await new AclidService().createVerificationUrl({ screenId: 'scr_1' });
     expect(fetchMock.mock.calls[0][1].headers.Authorization).toBe('T');
   });
 
+  it('is not configured with only the retired name set (behaviour 20)', () => {
+    delete process.env.ACLID_TEST_API_KEY;
+    process.env.ACLID_API_KEY = 'L';
+    expect(new AclidService().isConfigured()).toBe(false);
+  });
+
   it('logs which variable it uses on boot and never the key (behaviour 4)', () => {
     const log = jest.spyOn(Logger.prototype, 'log').mockImplementation(() => undefined);
-    delete process.env.ACLID_API_KEY;
     process.env.ACLID_TEST_API_KEY = 'T-secret';
     new AclidService().onModuleInit();
     expect(log).toHaveBeenCalledWith('Aclid: key from ACLID_TEST_API_KEY');
@@ -226,6 +227,12 @@ describe('AclidService', () => {
       requester_id: 'req_1',
       decision_status: 'awaiting',
       review: verdict === null ? null : { verdict, checks: [], counts: {} }
+    });
+
+    it('createCustomer posts no screen_id when none is given (behaviour 9)', async () => {
+      fetchMock.mockResolvedValueOnce(ok({ requester_id: 'req_1', status: 'queued' }));
+      await new AclidService().createCustomer({ name: 'Ada', company: 'BU', email: 'a@bu.edu' });
+      expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({ name: 'Ada', company: 'BU', email: 'a@bu.edu' });
     });
 
     it('createCustomer posts name, company, email and screen_id, and returns the requester id', async () => {

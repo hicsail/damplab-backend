@@ -1,6 +1,6 @@
 import { BadRequestException, ConflictException, ForbiddenException } from '@nestjs/common';
 import { CustomerActionRequired, JobState } from './job.model';
-import { ACCEPTED_WITH_OVERRIDE, JobReviewService } from './job-review.service';
+import { JobReviewService } from './job-review.service';
 import { JobScreeningService } from './job-screening.service';
 import { JobReviewDecision } from './dto/review-job.input';
 import { JobVersionAuthorRole } from '../job-version/job-version.model';
@@ -31,7 +31,9 @@ const customer = { sub: 'customer-1', name: 'Customer Person' };
 interface Harness {
   service: JobReviewService;
   job: any;
-  jobScreening: { acceptanceScreening: jest.Mock };
+  jobScreening: { acceptanceScreening: jest.Mock; acceptanceSnapshot: jest.Mock };
+  acceptances: any[];
+  failAcceptanceOnce: () => void;
   versions: any[];
   comments: any[];
   activityEvents: any[];
@@ -304,12 +306,34 @@ function buildHarness(overrides: Record<string, unknown> = {}, opts: { seedVersi
   };
 
   // The gate defaults to clear so the rest of the suite is about the journal, not screening.
-  const jobScreening = { acceptanceScreening: jest.fn<Promise<any>, any[]>(async () => ({ state: 'CLEAR', message: null })) };
+  const jobScreening: { acceptanceScreening: jest.Mock; acceptanceSnapshot: jest.Mock } = {
+    acceptanceScreening: jest.fn<Promise<any>, any[]>(async () => ({ state: 'CLEAR', message: null })),
+    // By default the snapshot is the gate's answer with no halves: tests that care set `acceptanceSnapshot` themselves.
+    acceptanceSnapshot: jest.fn<Promise<any>, any[]>(async (j: any) => ({ gate: await jobScreening.acceptanceScreening(j), screen: null, kyc: null }))
+  };
+  const acceptances: any[] = [];
+  let acceptanceFailures = 0;
+  const screeningAcceptances: any = {
+    createIdempotent: async (input: any) => {
+      if (acceptanceFailures > 0) {
+        acceptanceFailures -= 1;
+        throw new Error('acceptance failed');
+      }
+      const existing = acceptances.find((a) => a.operationId === input.operationId);
+      if (existing) return existing;
+      acceptances.push({ ...input });
+      return input;
+    }
+  };
 
   return {
-    service: new (JobReviewService as any)(jobModel, operationModel, versionService, commentService, sowService, activityService, jobScreening),
+    service: new (JobReviewService as any)(jobModel, operationModel, versionService, commentService, sowService, activityService, jobScreening, screeningAcceptances),
     job,
     jobScreening,
+    acceptances,
+    failAcceptanceOnce: (): void => {
+      acceptanceFailures += 1;
+    },
     versions,
     comments,
     activityEvents,
@@ -1497,9 +1521,14 @@ describe('JobReviewService screening override', () => {
     await service.reviewJob({ ...accept, operationId: 'ovr-1' }, staff);
 
     expect(job.state).toBe(JobState.ACCEPTED);
-    expect(operations[0]).toMatchObject({ screeningOverrideRequested: true, screeningOverridden: true });
-    expect(versions.find((v: any) => v.operationId === 'ovr-1')?.note).toBe(ACCEPTED_WITH_OVERRIDE);
-    expect(activityEvents[0].message).toBe(`Job review decision: ${ACCEPTED_WITH_OVERRIDE}`);
+    expect(operations[0]).toMatchObject({ screeningOverrideRequested: true, screeningOverridden: true, screeningOverrideMessage: 'nope' });
+    // Everything the customer can read says Accepted; the override is one staff-only entry.
+    expect(versions.find((v: any) => v.operationId === 'ovr-1')?.note).toBe('Accepted');
+    expect(activityEvents.find((e: any) => e.type === 'JOB_REVIEWED').message).toBe('Job review decision: Accepted');
+    const overridden = activityEvents.filter((e: any) => e.type === 'JOB_SCREENING_OVERRIDDEN');
+    expect(overridden).toHaveLength(1);
+    expect(overridden[0]).toMatchObject({ operationId: 'JOB_SCREENING_OVERRIDDEN:ovr-1', message: 'Accepted with screening override: nope', jobId: JOB_ID, staffOnly: true });
+    expect(overridden[0].actorDisplayName).toBe(operations[0].actorName);
     // The customer's comment stays a plain acceptance.
     expect(comments[0].content).toBe('Review decision: Accepted');
   });
@@ -1512,6 +1541,7 @@ describe('JobReviewService screening override', () => {
     expect(job.state).toBe(JobState.ACCEPTED);
     expect(operations[0].screeningOverridden).toBeUndefined();
     expect(activityEvents[0].message).toBe('Job review decision: Accepted');
+    expect(activityEvents).toHaveLength(1);
   });
 
   it('any staff actor may override (behaviour 18)', async () => {
@@ -1539,15 +1569,163 @@ describe('JobReviewService screening override', () => {
     await expect(service.reviewJob({ jobId: JOB_ID, decision: JobReviewDecision.ACCEPT, operationId: 'ovr-5' }, staff)).rejects.toBeInstanceOf(ConflictException);
   });
 
-  it('a resumed overridden operation still writes the override wording', async () => {
+  it('a resumed overridden operation writes the staff-only override entry once, with the gate message it passed', async () => {
     const { service, job, activityEvents, jobScreening, failActivityOnce } = buildHarness();
     jobScreening.acceptanceScreening.mockResolvedValue({ state: 'NOT_PASSED', message: 'nope' });
     failActivityOnce();
     await expect(service.reviewJob({ ...accept, operationId: 'ovr-6' }, staff)).rejects.toThrow('activity failed');
+    // Screening reads differently on the resume; the stored message is what is written.
+    jobScreening.acceptanceScreening.mockResolvedValue({ state: 'CLEAR', message: null });
 
     await service.reviewJob({ ...accept, operationId: 'ovr-6' }, staff);
 
     expect(job.state).toBe(JobState.ACCEPTED);
-    expect(activityEvents[0].message).toBe(`Job review decision: ${ACCEPTED_WITH_OVERRIDE}`);
+    expect(activityEvents.find((e: any) => e.type === 'JOB_REVIEWED').message).toBe('Job review decision: Accepted');
+    const overridden = activityEvents.filter((e: any) => e.type === 'JOB_SCREENING_OVERRIDDEN');
+    expect(overridden).toHaveLength(1);
+    expect(overridden[0].message).toBe('Accepted with screening override: nope');
+  });
+
+  it('a resume whose gate has cleared since a failed job write freezes a plain acceptance (F26)', async () => {
+    const { service, job, acceptances, activityEvents, operations, jobScreening } = buildHarness();
+    const clear = { state: 'CLEAR', message: null, screenState: 'CLEAR', screenMessage: null };
+    jobScreening.acceptanceSnapshot.mockResolvedValueOnce({ gate: { state: 'NOT_PASSED', message: 'nope', screenState: 'NOT_PASSED', screenMessage: 'nope' }, screen: null, kyc: null });
+    const jobModel = (service as any).jobModel;
+    const write = jobModel.findOneAndUpdate;
+    jobModel.findOneAndUpdate = (): never => {
+      throw new Error('job write failed');
+    };
+    await expect(service.reviewJob({ ...accept, operationId: 'ovr-7' }, staff)).rejects.toThrow('job write failed');
+    expect(operations[0]).toMatchObject({ screeningOverridden: true, screeningOverrideMessage: 'nope' });
+    jobModel.findOneAndUpdate = write;
+    jobScreening.acceptanceSnapshot.mockResolvedValue({ gate: clear, screen: null, kyc: null });
+
+    await service.reviewJob({ ...accept, operationId: 'ovr-7' }, staff);
+
+    expect(job.state).toBe(JobState.ACCEPTED);
+    expect(acceptances).toHaveLength(1);
+    expect(acceptances[0]).toMatchObject({ overridden: false, gateState: 'CLEAR' });
+    expect(activityEvents.filter((e: any) => e.type === 'JOB_SCREENING_OVERRIDDEN')).toHaveLength(0);
+  });
+});
+
+describe('JobReviewService acceptance record (biosecurity-evaluate-and-tweak A3)', () => {
+  const accept = { jobId: JOB_ID, decision: JobReviewDecision.ACCEPT };
+  const startedAt = new Date('2026-12-01T10:00:00Z');
+  const screen = { runId: 'run-9', status: 'PASSED', trigger: 'RERUN', startedAt, completedAt: startedAt, sequenceCount: 2, unscreenedNoteCount: 0, triggeredBy: 'Staff Person' };
+  const kyc = {
+    checkId: 'kyc-7',
+    state: 'CURRENT',
+    status: 'PASSED',
+    verdict: 'no_issues_found',
+    decisionStatus: null,
+    startedAt,
+    completedAt: startedAt,
+    triggeredBy: 'Kay',
+    fromJobId: null,
+    fromJobName: null,
+    name: 'Ada',
+    company: 'BU',
+    email: 'a@bu.edu'
+  };
+  const gateOf = (state: string, message: string | null): any => ({ state, message, screenState: state, screenMessage: message });
+
+  it('freezes the screen and the check the gate decided on, with who accepted what version', async () => {
+    const { service, acceptances, jobScreening, operations, job } = buildHarness();
+    jobScreening.acceptanceSnapshot.mockResolvedValue({ gate: gateOf('CLEAR', null), screen, kyc });
+
+    await service.reviewJob({ ...accept, operationId: 'acc-1' }, staff);
+
+    expect(acceptances).toHaveLength(1);
+    expect(acceptances[0]).toMatchObject({
+      jobId: JOB_ID,
+      operationId: 'acc-1',
+      acceptedByName: 'Staff Person',
+      acceptedJobVersionNumber: operations[0].selectedAcceptedVersionNumber,
+      acceptedAt: job.acceptedAt,
+      overridden: false,
+      gateState: 'CLEAR',
+      gateMessage: null,
+      screen,
+      kyc
+    });
+    expect(operations[0].screeningAcceptanceWrittenAt).toBeInstanceOf(Date);
+  });
+
+  it('an override records overridden with the state and message of the refusal it passed', async () => {
+    const { service, acceptances, jobScreening } = buildHarness();
+    jobScreening.acceptanceSnapshot.mockResolvedValue({ gate: gateOf('NOT_PASSED', 'KYC has not been run.'), screen: null, kyc: null });
+
+    await service.reviewJob({ ...accept, operationId: 'acc-2', overrideScreening: true }, staff);
+
+    expect(acceptances[0]).toMatchObject({ overridden: true, gateState: 'NOT_PASSED', gateMessage: 'KYC has not been run.', screen: null, kyc: null });
+  });
+
+  it('a refused accept leaves no record', async () => {
+    const { service, acceptances, jobScreening } = buildHarness();
+    jobScreening.acceptanceSnapshot.mockResolvedValue({ gate: gateOf('NOT_RUN', 'nope'), screen: null, kyc: null });
+    await expect(service.reviewJob({ ...accept, operationId: 'acc-3' }, staff)).rejects.toThrow('nope');
+    expect(acceptances).toHaveLength(0);
+  });
+
+  it('request-changes writes no record', async () => {
+    const { service, acceptances } = buildHarness();
+    await service.reviewJob({ operationId: 'acc-4', jobId: JOB_ID, decision: JobReviewDecision.REQUEST_EDITS, message: 'Fix it.' }, staff);
+    expect(acceptances).toHaveLength(0);
+  });
+
+  it('re-accepting an ACCEPTED job is not gated and writes no record', async () => {
+    const { service, acceptances, jobScreening, operations } = buildHarness({ state: JobState.ACCEPTED, acceptedJobVersionNumber: 1 });
+    jobScreening.acceptanceSnapshot.mockResolvedValue({ gate: gateOf('CLEAR', null), screen, kyc });
+    await service.reviewJob({ ...accept, operationId: 'acc-5' }, staff);
+    expect(acceptances).toHaveLength(0);
+    expect(operations[0].screeningSnapshot).toBeUndefined();
+  });
+
+  it('an operation journaled before this change (no snapshot) writes no record and still completes', async () => {
+    const { service, acceptances, operations, job } = buildHarness();
+    await service.reviewJob({ ...accept, operationId: 'acc-6' }, staff);
+    // The default snapshot has no halves but is still a snapshot; strip it to look like a legacy journal row.
+    acceptances.length = 0;
+    delete operations[0].screeningSnapshot;
+    delete operations[0].screeningAcceptanceWrittenAt;
+    await service.reviewJob({ ...accept, operationId: 'acc-6' }, staff);
+    expect(job.state).toBe(JobState.ACCEPTED);
+    expect(acceptances).toHaveLength(0);
+  });
+
+  it('a resumed finalize writes exactly one record', async () => {
+    const { service, acceptances, jobScreening, failActivityOnce } = buildHarness();
+    jobScreening.acceptanceSnapshot.mockResolvedValue({ gate: gateOf('CLEAR', null), screen, kyc });
+    failActivityOnce();
+    await expect(service.reviewJob({ ...accept, operationId: 'acc-7' }, staff)).rejects.toThrow('activity failed');
+    expect(acceptances).toHaveLength(1);
+
+    await service.reviewJob({ ...accept, operationId: 'acc-7' }, staff);
+
+    expect(acceptances).toHaveLength(1);
+  });
+
+  it('a failed record write is retried on resume, and the snapshot taken first is the one written', async () => {
+    const { service, acceptances, jobScreening, failAcceptanceOnce } = buildHarness();
+    jobScreening.acceptanceSnapshot.mockResolvedValue({ gate: gateOf('CLEAR', null), screen, kyc });
+    failAcceptanceOnce();
+    await expect(service.reviewJob({ ...accept, operationId: 'acc-8' }, staff)).rejects.toThrow('acceptance failed');
+    // Screening reads differently by the retry; the frozen snapshot stands.
+    jobScreening.acceptanceSnapshot.mockResolvedValue({ gate: gateOf('CLEAR', null), screen: { ...screen, runId: 'run-10' }, kyc: null });
+
+    await service.reviewJob({ ...accept, operationId: 'acc-8' }, staff);
+
+    expect(acceptances).toHaveLength(1);
+    expect(acceptances[0].screen.runId).toBe('run-9');
+  });
+
+  it('a compensated acceptance leaves no record', async () => {
+    const { service, acceptances, jobScreening, addContentOnLatestRead } = buildHarness();
+    jobScreening.acceptanceSnapshot.mockResolvedValue({ gate: gateOf('CLEAR', null), screen, kyc });
+    // The job content moves on between the job write and finalization: the acceptance is undone.
+    addContentOnLatestRead(3, 1002);
+    await service.reviewJob({ ...accept, operationId: 'acc-9' }, staff).catch(() => undefined);
+    expect(acceptances).toHaveLength(0);
   });
 });

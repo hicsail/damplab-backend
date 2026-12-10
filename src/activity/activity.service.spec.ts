@@ -102,3 +102,40 @@ describe('ActivityService', () => {
     ]);
   });
 });
+
+describe('ActivityService staff-only events (A2)', () => {
+  async function build(): Promise<{ svc: ActivityService; model: any }> {
+    const lean = { exec: jest.fn(async () => []) };
+    const model: any = {
+      create: jest.fn(async (doc: any) => ({ _id: 'e', ...doc })),
+      find: jest.fn(() => ({ sort: () => ({ limit: () => ({ lean: () => lean }) }) }))
+    };
+    const moduleRef = await Test.createTestingModule({ providers: [ActivityService, { provide: getModelToken(ActivityEventEntity.name), useValue: model }] }).compile();
+    return { svc: moduleRef.get(ActivityService), model };
+  }
+
+  it('writes staffOnly only when asked', async () => {
+    const { svc, model } = await build();
+    await svc.createEvent({ type: ActivityEventType.JOB_KYC_RUN, message: 'KYC run: Passed', jobId: 'j', staffOnly: true });
+    await svc.createEvent({ type: ActivityEventType.JOB_REVIEWED, message: 'x', jobId: 'j' });
+    expect(model.create.mock.calls[0][0].staffOnly).toBe(true);
+    expect(model.create.mock.calls[1][0]).not.toHaveProperty('staffOnly');
+  });
+
+  it('listEventsForJob hides staff-only events unless asked, and keeps the other filters', async () => {
+    const { svc, model } = await build();
+    await svc.listEventsForJob({ jobId: 'j', types: [ActivityEventType.JOB_REVIEWED] });
+    expect(model.find).toHaveBeenLastCalledWith({ jobId: 'j', type: { $in: ['JOB_REVIEWED'] }, staffOnly: { $ne: true } });
+    await svc.listEventsForJob({ jobId: 'j', includeStaffOnly: true });
+    expect(model.find).toHaveBeenLastCalledWith({ jobId: 'j' });
+  });
+
+  it('listEvents (the TV feed) never returns staff-only events', async () => {
+    const { svc, model } = await build();
+    await svc.listEvents({});
+    expect(model.find).toHaveBeenLastCalledWith({ staffOnly: { $ne: true } });
+    const since = new Date('2026-12-01');
+    await svc.listEvents({ since });
+    expect(model.find).toHaveBeenLastCalledWith({ staffOnly: { $ne: true }, createdAt: { $gte: since } });
+  });
+});
