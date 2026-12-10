@@ -44,6 +44,7 @@ describe('runNotionCheck', () => {
     expect(created.parent).toEqual({ type: 'data_source_id', data_source_id: 'ds1' });
     expect(created.properties.Name.title[0].text.content).toBe(PROBE_TITLE);
     expect(created.properties['Canvas Env']).toEqual({ select: { name: 'Staging' } });
+    expect(created.properties.Status).toEqual({ status: { name: 'Triaging' } }); // A12
     expect(client.updatePage).toHaveBeenCalledWith('probe1', { in_trash: true });
   });
 
@@ -119,6 +120,21 @@ describe('runNotionCheck', () => {
     expect(r.statusMismatches).toEqual(['The database status "Blocked" is unknown to Canvas (it would show as Open).']);
     expect(r.errors).toEqual([]);
     expect(notionCheckFailed(r)).toBe(true);
+  });
+
+  it('names a case-only status difference once, as a rename, and not as expected/unknown (F45)', async () => {
+    const options = statusOptions.map((o) => (o.name === 'In Progress' ? { name: 'In progress' } : o));
+    const props = { ...allProps, Status: { type: 'status', status: { options } } };
+    const r = await runNotionCheck(fakeClient({ getDataSource: jest.fn(async () => ({ title: [], properties: props })) }), settings, { probeWrites: false });
+    expect(r.statusMismatches).toEqual(['The database status "In progress" differs only in case from "In Progress"; rename it in Notion.']);
+    expect(notionCheckFailed(r)).toBe(true);
+  });
+
+  it('passes on the nine-option fixture (A12)', async () => {
+    expect(statusOptions.map((o) => o.name)).toEqual(['Triaging', 'Needs Clarification', 'Open', 'Queued', 'In Progress', 'In Review', 'Duplicate', 'Canceled', 'Completed']);
+    const r = await runNotionCheck(fakeClient(), settings, { probeWrites: false });
+    expect(r.statusMismatches).toEqual([]);
+    expect(notionCheckFailed(r)).toBe(false);
   });
 
   it('reports a column whose Notion type is not what Canvas reads, e.g. Status as select', async () => {

@@ -15,13 +15,13 @@ export const P = {
   type: 'Type',
   status: 'Status',
   importance: 'Importance',
-  area: 'Area',
-  subArea: 'Sub-area',
+  area: 'Areas',
+  subArea: 'Sub-areas',
   owner: 'Owner',
   reporter: 'Reporter',
   reporterEmail: 'Reporter Email',
   reporterRole: 'Reporter Role',
-  researchGroup: 'Research Group',
+  researchGroup: 'Research Groups',
   epic: 'Epic',
   userStory: 'User Story',
   canvasEnv: 'Canvas Env',
@@ -82,15 +82,17 @@ export const EXPECTED_PROPERTY_TYPES: Record<string, readonly string[]> = Object
 });
 
 export const STATUS_NAMES: Record<BugStatus, string> = {
-  [BugStatus.OPEN]: 'Open',
+  [BugStatus.TRIAGING]: 'Triaging',
   [BugStatus.NEEDS_CLARIFICATION]: 'Needs Clarification',
+  [BugStatus.OPEN]: 'Open',
+  [BugStatus.QUEUED]: 'Queued',
   [BugStatus.IN_PROGRESS]: 'In Progress',
   [BugStatus.IN_REVIEW]: 'In Review',
   [BugStatus.DUPLICATE]: 'Duplicate',
   [BugStatus.CANCELED]: 'Canceled',
   [BugStatus.COMPLETED]: 'Completed'
 };
-export const TYPE_NAMES: Record<BugType, string> = { [BugType.BUG]: 'Bug', [BugType.FEATURE]: 'Feature' };
+export const TYPE_NAMES: Record<BugType, string> = { [BugType.BUG]: 'Bug', [BugType.FEATURE]: 'Feature', [BugType.OTHER]: 'Other' };
 export const IMPORTANCE_NAMES: Record<BugSeverity, string> = {
   [BugSeverity.BLOCKER]: 'Blocker',
   [BugSeverity.MAJOR]: 'Major',
@@ -147,7 +149,9 @@ export const DETAIL_HEADINGS: Record<DetailKey, string> = {
   proposedIdea: 'Proposed idea',
   otherNotes: 'Other notes'
 };
-export const DETAIL_ORDER: Record<BugType, DetailKey[]> = {
+/** The Types a Canvas report can carry. Other exists only on rows staff create in Notion (A13). */
+export type ReportableBugType = Exclude<BugType, BugType.OTHER>;
+export const DETAIL_ORDER: Record<ReportableBugType, DetailKey[]> = {
   [BugType.BUG]: ['summary', 'stepsToReproduce', 'expected', 'actual', 'workaround', 'otherNotes'],
   [BugType.FEATURE]: ['summary', 'proposedIdea', 'otherNotes']
 };

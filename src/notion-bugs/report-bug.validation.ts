@@ -1,7 +1,7 @@
 import { BadRequestException } from '@nestjs/common';
 import { BugSeverity } from '../bug-report/bug-report.model';
 import { BugType } from './notion-bugs.enums';
-import { DETAIL_ORDER, DetailKey } from './notion-bug-schema';
+import { DETAIL_ORDER, DetailKey, ReportableBugType } from './notion-bug-schema';
 
 export interface ReportBugInputLike {
   type: BugType;
@@ -50,7 +50,8 @@ const bad = (message: string): never => {
  * non-empty area and sub-area is accepted, so an outage never refuses a report.
  */
 export function normalizeReportInput(input: ReportBugInputLike, options: { areas: readonly string[]; subAreas: readonly string[]; lenient?: boolean }): NormalizedReport {
-  if (!Object.values(BugType).includes(input.type)) bad('Type must be Bug or Feature.');
+  if (input.type !== BugType.BUG && input.type !== BugType.FEATURE) bad('Type must be Bug or Feature.');
+  const type = input.type as ReportableBugType;
   if (!Object.values(BugSeverity).includes(input.importance)) bad('Importance is required.');
   const name = String(input.name ?? '').trim();
   if (!name) bad('Name is required.');
@@ -62,12 +63,14 @@ export function normalizeReportInput(input: ReportBugInputLike, options: { areas
   if (!options.lenient) for (const s of subAreas) if (!options.subAreas.includes(s)) bad(`Unknown sub-area: ${s}.`);
 
   const details: Partial<Record<DetailKey, string>> = {};
-  for (const key of DETAIL_ORDER[input.type]) {
+  for (const key of DETAIL_ORDER[type]) {
     const v = String((input.details as any)?.[key] ?? '').trim();
     if (v.length > DETAIL_MAX) bad('Each details field is limited to 10,000 characters.');
     if (v) details[key] = v;
   }
   if (!details.summary) bad('Brief summary is required.');
+  // A11: the Workaround text only travels with the ticked box. (A Feature never had either; the order above drops it.)
+  if (!input.hasWorkaround) delete details.workaround;
 
   const canvasUrl: string | null = String(input.canvasUrl ?? '').trim() || null;
   if (canvasUrl && canvasUrl.length > CANVAS_URL_MAX) bad(`Canvas Link/URL must be ${CANVAS_URL_MAX} characters or fewer.`);

@@ -1,6 +1,18 @@
 import { BugSeverity } from '../bug-report/bug-report.model';
 import { BugStatus, BugType, CanvasEnv } from './notion-bugs.enums';
-import { CANVAS_ENV_NAMES, DETAIL_HEADINGS, DETAIL_ORDER, EMPTY_DETAIL_PLACEHOLDER, ENVIRONMENT_HEADING, fromName, IMPORTANCE_NAMES, P, STATUS_NAMES, TYPE_NAMES } from './notion-bug-schema';
+import {
+  CANVAS_ENV_NAMES,
+  DETAIL_HEADINGS,
+  DETAIL_ORDER,
+  EMPTY_DETAIL_PLACEHOLDER,
+  ENVIRONMENT_HEADING,
+  fromName,
+  IMPORTANCE_NAMES,
+  P,
+  STATUS_NAMES,
+  TYPE_NAMES,
+  ReportableBugType
+} from './notion-bug-schema';
 import type { DetailsShape } from './notion-blocks-markdown';
 
 export type { DetailsShape };
@@ -32,7 +44,7 @@ export interface NotionBugRow {
   subItemIds: string[];
   sourceBugId: string | null;
   reportedOn: Date | null;
-  /** The Workaround checkbox; null for a Feature or when the column is absent. */
+  /** The Workaround checkbox; null for a Feature, an Other row, or when the column is absent. */
   hasWorkaround: boolean | null;
   closedOn: Date | null;
   updatedAt: Date;
@@ -89,7 +101,7 @@ function filesOf(p: any): NotionFile[] {
 
 /** The Workaround checkbox of a Bug row; null for a Feature or when the column is absent (A9). */
 function workaroundOf(page: any): boolean | null {
-  if (fromName(TYPE_NAMES, nameOf(prop(page, P.type))) === BugType.FEATURE) return null;
+  if (fromName(TYPE_NAMES, nameOf(prop(page, P.type))) !== BugType.BUG) return null;
   const v = prop(page, P.workaround)?.checkbox;
   return typeof v === 'boolean' ? v : null;
 }
@@ -153,7 +165,7 @@ export function buildRowProperties(r: RowInput, opts: { occurrencesType: string 
     [P.name]: { title: richTextChunks(r.name.slice(0, 120)) },
     [P.type]: { select: { name: TYPE_NAMES[r.type] } },
     [P.importance]: { select: { name: IMPORTANCE_NAMES[r.importance] } },
-    [P.status]: { status: { name: STATUS_NAMES[BugStatus.OPEN] } },
+    [P.status]: { status: { name: STATUS_NAMES[BugStatus.TRIAGING] } }, // A12: intake lands in Triaging
     [P.canvasEnv]: { select: { name: CANVAS_ENV_NAMES[r.env] } },
     [P.reportedOn]: { date: { start: labCalendarDate(r.reportedOn) } },
     [P.sourceBugId]: { rich_text: richTextChunks(r.sourceBugId) },
@@ -173,7 +185,7 @@ export function buildRowProperties(r: RowInput, opts: { occurrencesType: string 
 
 const block = (type: 'heading_2' | 'paragraph', content: string): Record<string, unknown> => ({ object: 'block', type, [type]: { rich_text: richTextChunks(content) } });
 
-export function buildBodyBlocks(details: DetailsShape, type: BugType, userAgent?: string | null): any[] {
+export function buildBodyBlocks(details: DetailsShape, type: ReportableBugType, userAgent?: string | null): any[] {
   const blocks: any[] = [];
   for (const key of DETAIL_ORDER[type]) {
     const v = details[key]?.trim();

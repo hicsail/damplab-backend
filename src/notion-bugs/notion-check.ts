@@ -48,9 +48,14 @@ export function statusMismatches(statusProp: any): string[] {
   if (!Array.isArray(options)) return [];
   const have = options.map((o: any) => String(o?.name ?? '')).filter(Boolean);
   const known = Object.values(STATUS_NAMES);
+  // A name differing only in case reads fine (the mapper is case-insensitive) but the poller's filter is exact (F45).
+  const caseTwin = (n: string, among: string[]): string | undefined => among.find((k) => k !== n && k.toLowerCase() === n.toLowerCase());
+  const caseOnly = have.filter((n) => !known.includes(n) && caseTwin(n, known));
+  const caseOnlyCanvas = known.filter((n) => !have.includes(n) && caseTwin(n, have));
   return [
-    ...known.filter((n) => !have.includes(n)).map((n) => `Canvas expects the status "${n}"; the database has no such option.`),
-    ...have.filter((n) => !known.includes(n)).map((n) => `The database status "${n}" is unknown to Canvas (it would show as Open).`)
+    ...known.filter((n) => !have.includes(n) && !caseOnlyCanvas.includes(n)).map((n) => `Canvas expects the status "${n}"; the database has no such option.`),
+    ...have.filter((n) => !known.includes(n) && !caseOnly.includes(n)).map((n) => `The database status "${n}" is unknown to Canvas (it would show as Open).`),
+    ...caseOnly.map((n) => `The database status "${n}" differs only in case from "${caseTwin(n, known)}"; rename it in Notion.`)
   ];
 }
 
@@ -121,7 +126,7 @@ export async function runNotionCheck(client: NotionClient, settings: NotionBugSe
       properties: {
         [P.name]: { title: [{ type: 'text', text: { content: PROBE_TITLE } }] },
         [P.canvasEnv]: { select: { name: CANVAS_ENV_NAMES[settings.env!] } },
-        [P.status]: { status: { name: STATUS_NAMES[BugStatus.OPEN] } }
+        [P.status]: { status: { name: STATUS_NAMES[BugStatus.TRIAGING] } }
       }
     });
     probeId = page?.id ?? null;

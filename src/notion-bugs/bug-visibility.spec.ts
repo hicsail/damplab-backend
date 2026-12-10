@@ -45,7 +45,7 @@ describe('toBugItem hides other people from non-staff (F11)', () => {
     properties: {
       Reporter: { type: 'rich_text', rich_text: [{ plain_text: 'Dana Other' }] },
       'Reporter Role': { type: 'select', select: { name: 'Technician' } },
-      'Research Group': { type: 'multi_select', multi_select: [{ name: 'DAMP' }] }
+      'Research Groups': { type: 'multi_select', multi_select: [{ name: 'DAMP' }] }
     }
   });
   it('nulls reporter name, role and research groups on a viaParent row for a client', () => {
@@ -72,7 +72,7 @@ describe('a merged parent is a summary for its children reporters (A7)', () => {
       Status: { type: 'status', status: { name: 'In progress' } },
       Occurrences: { type: 'number', number: 3 },
       Importance: { type: 'select', select: { name: 'Major' } },
-      Area: { type: 'select', select: { name: 'Jobs' } },
+      Areas: { type: 'select', select: { name: 'Jobs' } },
       Owner: { type: 'people', people: [{ id: 'u1', name: 'Dana' }] },
       Reporter: { type: 'rich_text', rich_text: [{ plain_text: 'Dana Other' }] },
       Epic: { type: 'rich_text', rich_text: [{ plain_text: 'An epic' }] },

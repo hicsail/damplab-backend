@@ -115,7 +115,7 @@ describe('reportBug (R3)', () => {
     delete legacy.areas;
     const { writer, client } = harness({ report: { ...legacy, area: 'Invoicing' } });
     await writer.report(input as any, reporter);
-    expect(client.createPage.mock.calls[0][0].properties.Area).toEqual({ multi_select: [{ name: 'Invoicing' }] });
+    expect(client.createPage.mock.calls[0][0].properties.Areas).toEqual({ multi_select: [{ name: 'Invoicing' }] });
   });
 
   it('still succeeds, with notionPageId null, when Notion refuses the row', async () => {

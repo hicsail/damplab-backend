@@ -16,13 +16,13 @@ const page = {
     Status: { type: 'status', status: { name: 'In Progress' } },
     Workaround: { type: 'checkbox', checkbox: true },
     Importance: { type: 'select', select: { name: 'Major' } },
-    Area: { type: 'multi_select', multi_select: [{ name: 'Invoicing' }, { name: 'Jobs' }] },
-    'Sub-area': { type: 'multi_select', multi_select: [{ name: 'Invoice' }] },
+    Areas: { type: 'multi_select', multi_select: [{ name: 'Invoicing' }, { name: 'Jobs' }] },
+    'Sub-areas': { type: 'multi_select', multi_select: [{ name: 'Invoice' }] },
     Owner: { type: 'people', people: [{ id: 'u1', name: 'Dana' }, { id: 'u2' }] },
     Reporter: { type: 'rich_text', rich_text: rt('Pat Client') },
     'Reporter Email': { type: 'email', email: 'pat@bu.edu' },
     'Reporter Role': { type: 'select', select: { name: 'Client' } },
-    'Research Group': { type: 'multi_select', multi_select: [{ name: 'DAMP' }] },
+    'Research Groups': { type: 'multi_select', multi_select: [{ name: 'DAMP' }] },
     'Canvas Env': { type: 'select', select: { name: 'Staging' } },
     'Canvas Ver': { type: 'rich_text', rich_text: rt('staging-abc1234') },
     'Canvas Link/URL': { type: 'url', url: 'https://canvas/x' },
@@ -80,11 +80,11 @@ describe('pageToRow', () => {
   });
 });
 
-describe('Status names (A8)', () => {
+describe('Status names (A8, A12)', () => {
   const statusPage = (name: string): any => ({ id: 'x', last_edited_time: '2026-11-01T00:00:00Z', properties: { Status: { type: 'status', status: { name } } } });
-  it('round-trips all seven Notion names to their enum, in database order', () => {
-    const names = ['Open', 'Needs Clarification', 'In Progress', 'In Review', 'Duplicate', 'Canceled', 'Completed'];
-    expect(Object.values(BugStatus)).toEqual(['OPEN', 'NEEDS_CLARIFICATION', 'IN_PROGRESS', 'IN_REVIEW', 'DUPLICATE', 'CANCELED', 'COMPLETED']);
+  it('round-trips all nine Notion names to their enum, in database order', () => {
+    const names = ['Triaging', 'Needs Clarification', 'Open', 'Queued', 'In Progress', 'In Review', 'Duplicate', 'Canceled', 'Completed'];
+    expect(Object.values(BugStatus)).toEqual(['TRIAGING', 'NEEDS_CLARIFICATION', 'OPEN', 'QUEUED', 'IN_PROGRESS', 'IN_REVIEW', 'DUPLICATE', 'CANCELED', 'COMPLETED']);
     expect(Object.values(STATUS_NAMES)).toEqual(names);
     for (const name of names) {
       const status = pageToRow(statusPage(name)).status;
@@ -93,6 +93,22 @@ describe('Status names (A8)', () => {
   });
   it('reads a name Canvas does not know (an old one) as Open', () => {
     for (const old of ['On hold', 'Blocked', 'Review', 'Closed']) expect(pageToRow(statusPage(old)).status).toBe(BugStatus.OPEN);
+  });
+});
+
+describe('Type Other (A13)', () => {
+  const typed = (name: string): any => ({
+    id: 'x',
+    last_edited_time: '2026-11-01T00:00:00Z',
+    properties: { Type: { type: 'select', select: { name } }, Workaround: { type: 'checkbox', checkbox: true } }
+  });
+  it('reads an Other row as OTHER with no workaround flag', () => {
+    const row = pageToRow(typed('Other'));
+    expect(row.type).toBe(BugType.OTHER);
+    expect(row.hasWorkaround).toBeNull();
+  });
+  it('still reads a Bug row workaround flag', () => {
+    expect(pageToRow(typed('Bug')).hasWorkaround).toBe(true);
   });
 });
 
@@ -139,7 +155,7 @@ describe('writing a row (R3)', () => {
     const props = buildRowProperties(input, { occurrencesType: 'number' });
     expect(Object.keys(props).sort()).toEqual(
       [
-        'Area',
+        'Areas',
         'Canvas Env',
         'Canvas Link/URL',
         'Canvas Ver',
@@ -152,14 +168,14 @@ describe('writing a row (R3)', () => {
         'Reporter Role',
         'Source Bug ID',
         'Status',
-        'Sub-area',
+        'Sub-areas',
         'Type',
         'Workaround'
       ].sort()
     );
     expect(props.Workaround).toEqual({ checkbox: false });
-    expect(props.Area).toEqual({ multi_select: [{ name: 'Invoicing' }, { name: 'Jobs' }] });
-    expect(props.Status).toEqual({ status: { name: 'Open' } });
+    expect(props.Areas).toEqual({ multi_select: [{ name: 'Invoicing' }, { name: 'Jobs' }] });
+    expect(props.Status).toEqual({ status: { name: 'Triaging' } }); // A12: intake writes Triaging
     expect(props.Type).toEqual({ select: { name: 'Bug' } });
     expect(props.Importance).toEqual({ select: { name: 'Major' } });
     expect(props['Canvas Env']).toEqual({ select: { name: 'Prod' } });

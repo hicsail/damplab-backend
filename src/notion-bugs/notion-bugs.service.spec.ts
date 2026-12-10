@@ -25,21 +25,21 @@ const page = (id: string, env: string | null, src: string | null, extra: any = {
 const col = (type: string, ...options: string[]): any => ({ type, [type]: options.length ? { options: options.map((name) => ({ name })) } : {} });
 /**
  * The 🐞 Bug Triage columns at their live types, written out rather than derived from the schema
- * constants, so a wrong constant fails here instead of matching. Status holds A8's seven options in
+ * constants, so a wrong constant fails here instead of matching. Status holds A12's nine options in
  * database order. A fresh copy each call, so a spec can delete or retype a column.
  */
 const liveProperties = (): Record<string, any> => ({
   Name: col('title'),
-  Type: col('select', 'Bug', 'Feature'),
-  Status: col('status', 'Open', 'Needs Clarification', 'In Progress', 'In Review', 'Duplicate', 'Canceled', 'Completed'),
+  Type: col('select', 'Bug', 'Feature', 'Other'),
+  Status: col('status', 'Triaging', 'Needs Clarification', 'Open', 'Queued', 'In Progress', 'In Review', 'Duplicate', 'Canceled', 'Completed'),
   Importance: col('select', 'Blocker', 'Major', 'Minor', 'Cosmetic'),
-  Area: col('multi_select', 'Jobs', 'Invoicing'),
-  'Sub-area': col('multi_select', 'Pricing'),
+  Areas: col('multi_select', 'Jobs', 'Invoicing'),
+  'Sub-areas': col('multi_select', 'Pricing'),
   Owner: col('people'),
   Reporter: col('rich_text'),
   'Reporter Email': col('email'),
   'Reporter Role': col('select', 'Client'),
-  'Research Group': col('multi_select', 'DAMP'),
+  'Research Groups': col('multi_select', 'DAMP'),
   Epic: col('rich_text'),
   'User Story': col('rich_text'),
   'Canvas Env': col('select', 'Prod', 'Staging'),
@@ -280,7 +280,7 @@ describe('NotionBugsService.status error line (F38)', () => {
     const { service, client: c } = harness();
     const properties = liveProperties();
     delete properties.Workaround;
-    properties.Status = col('status', 'Open', 'Needs Clarification', 'In Progress', 'In Review', 'Canceled', 'Completed', 'On hold');
+    properties.Status = col('status', 'Triaging', 'Needs Clarification', 'Open', 'Queued', 'In Progress', 'In Review', 'Canceled', 'Completed', 'On hold');
     c.getDataSource.mockResolvedValue({ title: rt('Bug Triage'), properties });
     const out = await service.status(false);
     expect(out.canRead).toBe(true);

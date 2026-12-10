@@ -65,7 +65,8 @@ export class NotionBugWriterService {
     let page: any;
     try {
       const schema = await this.bugs.schemaInfo();
-      const type = report.type ?? BugType.BUG;
+      // Canvas never stores Other (A13); a legacy report with no Type is a Bug.
+      const type = report.type === BugType.FEATURE ? BugType.FEATURE : BugType.BUG;
       page = await this.client.createPage({
         parent: { type: 'data_source_id', data_source_id: this.settings.dataSourceId },
         properties: buildRowProperties(
