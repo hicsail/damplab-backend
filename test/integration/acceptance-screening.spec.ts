@@ -7,9 +7,10 @@ import { gql, gqlRaw, resetDb, seedService, startTestApp, stopTestApp, TestApp, 
 import * as F from './sow-flow';
 
 /**
- * The acceptance gate end to end: the real screening check and the real Screen
- * (every other integration spec stubs both). Submission screens nothing on its own: each job is screened by staff's Screen. setup-env.ts blanks every Aclid key, so a screen of
- * the fixtures, which flag nothing, completes with zero sequences and clears the Screen half.
+ * The acceptance gate end to end: this suite runs with the real acceptance gate and the real
+ * (switched-off) background screen. Submission screens nothing on its own: each job is screened
+ * by staff's Screen (`F.screenJob`). setup-env.ts blanks every Aclid key, so a screen of the
+ * fixtures, which flag nothing, completes with zero sequences and clears the Screen half.
  * A passed KYC is seeded straight into `kyc_checks`: a real one needs Aclid.
  *
  * Booting the real app also proves the Nest wiring (KycCheck, JobScreeningService, JobReviewService).

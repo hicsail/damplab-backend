@@ -202,7 +202,10 @@ export async function startTestApp(options: TestAppOptions = {}): Promise<TestAp
   const app = moduleFixture.createNestApplication({ bodyParser: false });
   app.use(json({ limit: '2mb' }));
   app.use(urlencoded({ extended: true, limit: '2mb' }));
-  await app.init();
+  // Listen on 127.0.0.1 explicitly: with no listener, supertest binds each request to
+  // the wildcard address, and that port can already be held on 127.0.0.1 by another
+  // local app, which then answers the request.
+  await app.listen(0, '127.0.0.1');
 
   const connection = app.get<mongoose.Connection>(getConnectionToken());
   return { app, connection };
