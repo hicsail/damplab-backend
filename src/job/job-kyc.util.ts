@@ -17,13 +17,15 @@ export const KYC_MESSAGES: Record<Exclude<JobKycState, JobKycState.CURRENT>, str
 };
 
 export const KYC_NEEDS_REVIEW_MESSAGE = 'KYC needs review at Aclid. Refresh results once it is resolved, then accept this job.';
+export const KYC_NO_EMAIL_MESSAGE = 'This job has no customer email, so KYC cannot run. An Administrator can override screening to accept this job.';
 export const KYC_INCOMPLETE_MESSAGE = 'KYC could not be completed. Run KYC again before accepting this job.';
 
 /**
  * The sentence for a KYC state that blocks acceptance. NOT_PASSED splits by the check's status: only
- * FAILED says the customer did not pass. Both `jobKyc` and the acceptance gate use this, so they cannot disagree.
+ * FAILED says the customer did not pass. A job with no customer email (state NONE) gets its own sentence, since KYC cannot run for it. Both `jobKyc` and the acceptance gate use this, so they cannot disagree.
  */
-export function kycMessage(state: Exclude<JobKycState, JobKycState.CURRENT>, checkStatus?: CustomerScreeningStatus | null): string {
+export function kycMessage(state: Exclude<JobKycState, JobKycState.CURRENT>, checkStatus?: CustomerScreeningStatus | null, noEmail = false): string {
+  if (noEmail && state === JobKycState.NONE) return KYC_NO_EMAIL_MESSAGE;
   if (state === JobKycState.NOT_PASSED) {
     if (checkStatus === CustomerScreeningStatus.NEEDS_REVIEW) return KYC_NEEDS_REVIEW_MESSAGE;
     if (checkStatus === CustomerScreeningStatus.UNAVAILABLE || checkStatus === CustomerScreeningStatus.NOT_RUN) return KYC_INCOMPLETE_MESSAGE;

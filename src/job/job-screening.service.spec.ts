@@ -6,7 +6,7 @@ import { ObjectTooLargeError } from '../workflow/services/workflow-parameter-fil
 import { fileRecordSliceName } from './job-screening-name.util';
 import { CustomerScreeningStatus, JobAcceptanceScreeningState, ScreeningRunTrigger } from './screening-run.model';
 import { JobKycState } from './kyc-check.model';
-import { KYC_INCOMPLETE_MESSAGE, KYC_MESSAGES, KYC_NEEDS_REVIEW_MESSAGE, kycDetailsFingerprint } from './job-kyc.util';
+import { KYC_INCOMPLETE_MESSAGE, KYC_MESSAGES, KYC_NEEDS_REVIEW_MESSAGE, KYC_NO_EMAIL_MESSAGE, kycDetailsFingerprint } from './job-kyc.util';
 import { screeningCustomerDetails } from './screening-fingerprint.util';
 import { ACCEPTANCE_MESSAGES, decideAcceptanceScreening } from './screening-acceptance.util';
 
@@ -1855,7 +1855,7 @@ describe('runKyc / jobKyc (biosecurity-evaluate-and-tweak behaviours 9–12)', (
 
   it('jobKyc: NONE without a lookup when the owner has no email (Review Focus 1)', async () => {
     const h = harness(gibson, withJob({ email: '  ' }));
-    await expect(h.service.jobKyc(h.job!)).resolves.toEqual({ state: JobKycState.NONE, message: KYC_MESSAGES.NONE, check: null, fromJobId: null, fromJobName: null });
+    await expect(h.service.jobKyc(h.job!)).resolves.toEqual({ state: JobKycState.NONE, message: KYC_NO_EMAIL_MESSAGE, check: null, fromJobId: null, fromJobName: null });
     expect(h.kycChecks.findNewestForEmail).not.toHaveBeenCalled();
   });
 
@@ -1928,6 +1928,13 @@ describe('acceptanceSnapshot (biosecurity-evaluate-and-tweak A3)', () => {
 
     expect(gate).toMatchObject({ state: JobAcceptanceScreeningState.NOT_PASSED, message });
     expect((await h.service.acceptanceSnapshot(h.job!)).gate.message).toBe(message);
+  });
+
+  it('the gate tells a job with no customer email that KYC cannot run, with the state still NOT_PASSED (F48)', async () => {
+    const h = await cleared(() => null, JobState.SUBMITTED, { email: '' });
+    for (const gate of [await h.service.acceptanceScreening(h.job!), (await h.service.acceptanceSnapshot(h.job!)).gate]) {
+      expect(gate).toMatchObject({ state: JobAcceptanceScreeningState.NOT_PASSED, message: KYC_NO_EMAIL_MESSAGE });
+    }
   });
 
   it('decides the gate and records the run and the check from the same reads', async () => {
@@ -2033,6 +2040,16 @@ describe('the screened sequence text (biosecurity-evaluate-and-tweak A3)', () =>
   it('a screen with no targets keeps nothing', async () => {
     const { service, sequenceTexts } = harness([{ id: 'n1', serviceName: GIBSON_ASSEMBLY_SERVICE_NAME, formData: [{ id: 'insert', value: 'TBD later' }] }]);
     await service.screenJob('job-1', 'user-1');
+    expect(sequenceTexts.keep).not.toHaveBeenCalled();
+  });
+
+  it('a screen over the batch cap keeps nothing: no provider was sent any text', async () => {
+    const many = Array.from({ length: 1001 }, (_, i) => ({ id: `n${i}`, serviceName: GIBSON_ASSEMBLY_SERVICE_NAME, formData: [{ id: 'insert', value: DNA_A }] }));
+    const screenSequences = jest.fn(async () => granted);
+    const { service, sequenceTexts } = harness(many, { screenSequences });
+    const result = await service.screenJob('job-1', 'user-1');
+    expect(result.detail).toMatch(/Too many sequences/);
+    expect(screenSequences).not.toHaveBeenCalled();
     expect(sequenceTexts.keep).not.toHaveBeenCalled();
   });
 

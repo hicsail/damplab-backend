@@ -181,6 +181,26 @@ describe('acceptance screening gate', () => {
     expect(overridden).toHaveLength(1);
     expect(overridden[0]).toMatchObject({ type: 'JOB_SCREENING_OVERRIDDEN', staffOnly: true, jobId });
     expect(overridden[0].message).toMatch(/^Accepted with screening override: /);
+
+    // Pressing KYC once: Aclid is unconfigured here, so it records NOT_RUN as one more staff-only entry.
+    await gql(ctx, 'staff', `mutation ($jobId: ID!) { runJobKyc(jobId: $jobId) { state } }`, { jobId });
+
+    // Read as the customer (A2): the override and the KYC run never appear, and the decision reads as a plain acceptance.
+    const timeline = async (actor: 'staff' | 'customer'): Promise<any[]> =>
+      (await gql(ctx, actor, `query ($jobId: ID!) { jobActivityTimeline(jobId: $jobId) { type message } }`, { jobId })).jobActivityTimeline;
+    const asCustomer = await timeline('customer');
+    expect(asCustomer.map((e) => e.type)).not.toContain('JOB_SCREENING_OVERRIDDEN');
+    expect(asCustomer.map((e) => e.message)).toContain('Job review decision: Accepted');
+    expect(asCustomer.map((e) => e.message)).not.toContain('KYC run: Not run');
+    expect(asCustomer.some((e) => /override/i.test(e.message ?? ''))).toBe(false);
+    const asStaff = await timeline('staff');
+    expect(asStaff.map((e) => e.type)).toContain('JOB_SCREENING_OVERRIDDEN');
+    expect(asStaff.map((e) => e.message)).toContain('KYC run: Not run');
+
+    // The version history the customer reads says Accepted, never the override.
+    const versions: Array<{ note?: string }> = (await gql(ctx, 'customer', `query ($id: ID!) { ownJobById(id: $id) { versions { note } } }`, { id: jobId })).ownJobById.versions;
+    expect(versions.map((v) => v.note)).toContain('Accepted');
+    expect(versions.some((v) => /override/i.test(v.note ?? ''))).toBe(false);
   });
 
   it('accepting freezes a record staff can read, with values copied; a customer is refused (A3)', async () => {

@@ -2,7 +2,7 @@ import { HomologyScreeningStatus, JobState } from './job.model';
 import { CustomerScreeningStatus, JobAcceptanceScreening, JobAcceptanceScreeningState as S } from './screening-run.model';
 import { ACCEPTANCE_MESSAGES, decideAcceptanceScreening, screenSnapshot } from './screening-acceptance.util';
 import { JobKycState } from './kyc-check.model';
-import { KYC_MESSAGES, kycMessage } from './job-kyc.util';
+import { KYC_MESSAGES, KYC_NO_EMAIL_MESSAGE, kycMessage } from './job-kyc.util';
 
 const clearRun: any = {
   status: HomologyScreeningStatus.PASSED,
@@ -92,6 +92,10 @@ describe('decideAcceptanceScreening', () => {
     const result = decide(clearRun, { kycState: JobKycState.NOT_PASSED, kycStatus });
     expect(result).toEqual({ state: S.NOT_PASSED, message, screenState: S.CLEAR, screenMessage: null });
     expect(result.message).toBe(kycMessage(JobKycState.NOT_PASSED, kycStatus));
+  });
+
+  it('a job with no customer email gets the no-email sentence, state still NOT_PASSED, Screen half CLEAR', () => {
+    expect(decide(clearRun, { kycState: JobKycState.NONE, kycNoEmail: true })).toEqual({ state: S.NOT_PASSED, message: KYC_NO_EMAIL_MESSAGE, screenState: S.CLEAR, screenMessage: null });
   });
 
   it('the Screen half blocks first: a stale run with no KYC gives the Screen message for both', () => {

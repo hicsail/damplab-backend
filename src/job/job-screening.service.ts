@@ -205,7 +205,7 @@ export class JobScreeningService {
       const newestRun = await this.screeningRuns.findNewestForJob(String(job._id));
       const currentFingerprints = await this.screeningFingerprints(job);
       const { state: kycState, check } = await this.effectiveKyc(job);
-      const gate = decideAcceptanceScreening({ jobState: job.state, newestRun, currentFingerprints, kycState, kycStatus: check?.status ?? null });
+      const gate = decideAcceptanceScreening({ jobState: job.state, newestRun, currentFingerprints, kycState, kycStatus: check?.status ?? null, kycNoEmail: !kycCustomerEmail(job) });
       return { gate, screen: newestRun ? screenSnapshot(newestRun) : null, kyc: check ? await this.kycSnapshot(job, kycState, check) : null };
     } catch (error) {
       // Fails closed: a check that cannot be made must not read as a pass.
@@ -302,7 +302,7 @@ export class JobScreeningService {
   /** The job's effective KYC with its message, and the job it came from when another job's check covers this customer. */
   async jobKyc(job: Job): Promise<JobKyc> {
     const { check, state } = await this.effectiveKyc(job);
-    const message = state === JobKycState.CURRENT ? null : kycMessage(state, check?.status);
+    const message = state === JobKycState.CURRENT ? null : kycMessage(state, check?.status, !kycCustomerEmail(job));
     if (!check || String(check.jobId) === String(job._id)) return { state, message, check, fromJobId: null, fromJobName: null };
     const fromJobId = String(check.jobId);
     return { state, message, check, fromJobId, fromJobName: (await this.jobService.findById(fromJobId))?.name ?? null };
@@ -496,8 +496,6 @@ export class JobScreeningService {
       sequenceCount: targets.length,
       skippedCount: collection.skippedCount
     });
-    await this.keepSequenceTexts(runId, jobId, targets);
-
     if (targets.length === 0) {
       let aclidRun: ScreeningRunAclidLeg | null = null;
       if (this.aclidService.isConfigured()) {
@@ -541,6 +539,9 @@ export class JobScreeningService {
       });
       return recorded;
     }
+
+    // Texts are kept only for sequences a provider is about to be sent: not for an empty or over-cap batch.
+    await this.keepSequenceTexts(runId, jobId, targets);
 
     const startedAt = new Date();
     await this.record(jobId, { status: HomologyScreeningStatus.IN_PROGRESS, startedAt, sequenceCount: targets.length });

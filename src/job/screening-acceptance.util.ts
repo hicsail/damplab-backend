@@ -59,6 +59,8 @@ export interface AcceptanceDecisionInput {
   kycState: JobKycState;
   /** The effective check's status, which words a NOT_PASSED message. */
   kycStatus?: CustomerScreeningStatus | null;
+  /** The job has no owner email, so KYC cannot run and only an override can accept it. */
+  kycNoEmail?: boolean;
 }
 
 type Blocked = { state: JobAcceptanceScreeningState; message: string };
@@ -76,7 +78,7 @@ export function decideAcceptanceScreening(input: AcceptanceDecisionInput): JobAc
   const { kycState } = input;
   if (kycState !== JobKycState.CURRENT) {
     const state = kycState === JobKycState.IN_PROGRESS ? S.IN_PROGRESS : S.NOT_PASSED;
-    return { state, message: kycMessage(kycState, input.kycStatus), screenState: S.CLEAR, screenMessage: null };
+    return { state, message: kycMessage(kycState, input.kycStatus, input.kycNoEmail), screenState: S.CLEAR, screenMessage: null };
   }
   return { state: S.CLEAR, message: null, screenState: S.CLEAR, screenMessage: null };
 }

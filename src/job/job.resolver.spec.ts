@@ -1515,4 +1515,9 @@ describe('JobResolver.versions: the screening override never reaches a customer 
     const versions = await make().versions(job, { sub: 's', realm_access: { roles: [Role.DamplabStaff] } } as any);
     expect(versions.map((v: any) => v.note)).toEqual(['Accepted with screening override', 'Accepted', 'Accepted with screening override']);
   });
+
+  it('keys the redaction on jobs:view-all: a Technician reads the override note, the customer filter unchanged', async () => {
+    const versions = await make().versions(job, { sub: 't', realm_access: { roles: [Role.Technician] } } as any);
+    expect(versions.map((v: any) => v.note)).toEqual(['Accepted with screening override', 'Accepted']);
+  });
 });

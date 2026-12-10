@@ -1188,7 +1188,8 @@ export class JobResolver {
     const all = await this.jobVersionService.listByJob(String(job._id));
     const isStaff = (user?.realm_access?.roles ?? []).includes(Role.DamplabStaff);
     // A caller without jobs:view-all never reads the screening override; legacy rows read as a plain acceptance (copies, the database is untouched).
-    return isStaff ? all : JobVersionService.filterVisibleToCustomer(all).map(redactLegacyOverrideVersion);
+    const visible = isStaff ? all : JobVersionService.filterVisibleToCustomer(all);
+    return hasPermission(user, Permission.JobsViewAll) ? visible : visible.map(redactLegacyOverrideVersion);
   }
 
   @ResolveField(() => Int, {

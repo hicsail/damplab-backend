@@ -1,6 +1,16 @@
 import { CustomerScreeningStatus } from './screening-run.model';
 import { JobKycState } from './kyc-check.model';
-import { decideJobKycState, KYC_INCOMPLETE_MESSAGE, KYC_MESSAGES, KYC_NEEDS_REVIEW_MESSAGE, kycMessage, KYC_VALID_DAYS, kycCustomerEmail, kycDetailsFingerprint } from './job-kyc.util';
+import {
+  decideJobKycState,
+  KYC_INCOMPLETE_MESSAGE,
+  KYC_MESSAGES,
+  KYC_NO_EMAIL_MESSAGE,
+  KYC_NEEDS_REVIEW_MESSAGE,
+  kycMessage,
+  KYC_VALID_DAYS,
+  kycCustomerEmail,
+  kycDetailsFingerprint
+} from './job-kyc.util';
 import { screeningCustomerDetails } from './screening-fingerprint.util';
 
 const NOW = new Date('2026-12-08T12:00:00Z');
@@ -67,6 +77,12 @@ describe('KYC_MESSAGES (behaviour 15)', () => {
 });
 
 describe('kycMessage (amendment A1)', () => {
+  it('a NONE job with no customer email says KYC cannot run and who can accept it; other states and emailed jobs are unchanged', () => {
+    expect(kycMessage(JobKycState.NONE, null, true)).toBe('This job has no customer email, so KYC cannot run. An Administrator can override screening to accept this job.');
+    expect(kycMessage(JobKycState.NONE, null, true)).toBe(KYC_NO_EMAIL_MESSAGE);
+    expect(kycMessage(JobKycState.NONE, null, false)).toBe(KYC_MESSAGES.NONE);
+    expect(kycMessage(JobKycState.EXPIRED, null, true)).toBe(KYC_MESSAGES.EXPIRED);
+  });
   it('FAILED keeps the did-not-pass sentence', () => expect(kycMessage(JobKycState.NOT_PASSED, CustomerScreeningStatus.FAILED)).toBe(KYC_MESSAGES.NOT_PASSED));
   it('NEEDS_REVIEW asks staff to refresh once Aclid resolves it', () => {
     expect(kycMessage(JobKycState.NOT_PASSED, CustomerScreeningStatus.NEEDS_REVIEW)).toBe('KYC needs review at Aclid. Refresh results once it is resolved, then accept this job.');
