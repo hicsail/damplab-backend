@@ -53,7 +53,7 @@ describe('normalizeReportInput (R2)', () => {
     ['no summary', { details: { summary: ' ' } }, 'Brief summary is required.'],
     ['no area', { areas: [] }, 'Pick at least one area.'],
     ['only blank areas', { areas: [' '] }, 'Pick at least one area.'],
-    ['an unknown area', { areas: ['Invoicing', 'Nope'] }, "Area must be one of the tracker's areas."],
+    ['an unknown area', { areas: ['Invoicing', 'Nope'] }, 'Unknown area: Nope.'],
     ['an unknown sub-area', { subAreas: ['Nope'] }, 'Unknown sub-area: Nope.'],
     ['a non-URL link', { canvasUrl: 'javascript:alert(1)' }, 'Canvas Link/URL must be a web address.']
   ])('refuses %s', (_label, patch, message) => {

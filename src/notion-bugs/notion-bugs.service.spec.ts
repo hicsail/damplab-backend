@@ -241,3 +241,22 @@ describe('NotionBugsService.status (F21)', () => {
     expect(c.getMe.mock.calls.length).toBeGreaterThan(before + 1);
   });
 });
+
+describe('NotionBugsService.status error line (F38)', () => {
+  it('reports status mismatches and missing columns in their arrays, not again in error', async () => {
+    const { service, client: c } = harness();
+    const ds = await c.getDataSource();
+    c.getDataSource.mockResolvedValue({ ...ds, properties: { ...ds.properties, Status: { type: 'status', status: { options: [{ name: 'Open' }, { name: 'On hold' }] } } } });
+    const out = await service.status(false);
+    expect(out.statusMismatches.length).toBeGreaterThan(0);
+    expect(out.missingProperties.length).toBeGreaterThan(0);
+    for (const line of out.statusMismatches) expect(out.error ?? '').not.toContain(line);
+    expect(out.error ?? '').not.toContain('The database lacks these columns');
+  });
+  it('still reports an unrelated failure in error', async () => {
+    const { service, client: c } = harness();
+    c.getDataSource.mockRejectedValue(new NotionApiError(401, 'unauthorized', 'x'));
+    const out = await service.status(false);
+    expect(out.error).toBeTruthy();
+  });
+});

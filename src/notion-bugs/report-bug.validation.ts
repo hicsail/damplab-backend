@@ -57,7 +57,7 @@ export function normalizeReportInput(input: ReportBugInputLike, options: { areas
   if (name.length > 120) bad('Name must be 120 characters or fewer.');
   const areas = Array.from(new Set((input.areas ?? []).map((a) => String(a).trim()).filter(Boolean)));
   if (!areas.length) bad('Pick at least one area.');
-  if (!options.lenient) for (const a of areas) if (!options.areas.includes(a)) bad("Area must be one of the tracker's areas.");
+  if (!options.lenient) for (const a of areas) if (!options.areas.includes(a)) bad(`Unknown area: ${a}.`);
   const subAreas = Array.from(new Set((input.subAreas ?? []).map((s) => String(s).trim()).filter(Boolean)));
   if (!options.lenient) for (const s of subAreas) if (!options.subAreas.includes(s)) bad(`Unknown sub-area: ${s}.`);
 
