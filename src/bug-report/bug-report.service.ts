@@ -70,6 +70,8 @@ export class BugReportService {
       stepsToReproduce: r.details.stepsToReproduce,
       expected: r.details.expected,
       actual: r.details.actual,
+      hasWorkaround: r.hasWorkaround,
+      workaround: r.details.workaround,
       proposedIdea: r.details.proposedIdea,
       otherNotes: r.details.otherNotes,
       canvasUrl: r.canvasUrl ?? undefined,

@@ -1,5 +1,6 @@
 import { BugSeverity } from '../bug-report/bug-report.model';
 import { BugStatus, BugType, CanvasEnv } from './notion-bugs.enums';
+import { P, STATUS_NAMES } from './notion-bug-schema';
 import { buildBodyBlocks, buildRowProperties, commentToBugComment, describeUserAgent, fileNameFromKey, pageToRow, richTextChunks } from './notion-bug.mapper';
 
 const rt = (s: string): any[] => [{ plain_text: s, text: { content: s } }];
@@ -12,7 +13,8 @@ const page = {
   properties: {
     Name: { type: 'title', title: rt('Invoice total wrong') },
     Type: { type: 'select', select: { name: 'Bug' } },
-    Status: { type: 'status', status: { name: 'In progress' } },
+    Status: { type: 'status', status: { name: 'In Progress' } },
+    Workaround: { type: 'checkbox', checkbox: true },
     Importance: { type: 'select', select: { name: 'Major' } },
     Area: { type: 'multi_select', multi_select: [{ name: 'Invoicing' }, { name: 'Jobs' }] },
     'Sub-area': { type: 'multi_select', multi_select: [{ name: 'Invoice' }] },
@@ -61,6 +63,7 @@ describe('pageToRow', () => {
       parentId: null,
       subItemIds: ['sub-1'],
       sourceBugId: '64a0000000000000000000aa',
+      hasWorkaround: true,
       closedOn: null,
       clickupUrl: 'https://app.clickup.com/t/1',
       dataSourceId: 'ds-1',
@@ -74,6 +77,37 @@ describe('pageToRow', () => {
   it('survives an empty migrated row: Open, one occurrence, no env', () => {
     const row = pageToRow({ id: 'x', last_edited_time: '2026-11-01T00:00:00Z', properties: { Occurrences: { type: 'number', number: null } } });
     expect(row).toMatchObject({ name: 'Untitled', status: BugStatus.OPEN, occurrences: 1, canvasEnv: null, type: null, sourceBugId: null });
+  });
+});
+
+describe('Status names (A8)', () => {
+  const statusPage = (name: string): any => ({ id: 'x', last_edited_time: '2026-11-01T00:00:00Z', properties: { Status: { type: 'status', status: { name } } } });
+  it('round-trips all seven Notion names to their enum, in database order', () => {
+    const names = ['Open', 'Needs Clarification', 'In Progress', 'In Review', 'Duplicate', 'Canceled', 'Completed'];
+    expect(Object.values(BugStatus)).toEqual(['OPEN', 'NEEDS_CLARIFICATION', 'IN_PROGRESS', 'IN_REVIEW', 'DUPLICATE', 'CANCELED', 'COMPLETED']);
+    expect(Object.values(STATUS_NAMES)).toEqual(names);
+    for (const name of names) {
+      const status = pageToRow(statusPage(name)).status;
+      expect(STATUS_NAMES[status]).toBe(name);
+    }
+  });
+  it('reads a name Canvas does not know (an old one) as Open', () => {
+    for (const old of ['On hold', 'Blocked', 'Review', 'Closed']) expect(pageToRow(statusPage(old)).status).toBe(BugStatus.OPEN);
+  });
+});
+
+describe('Workaround and optional columns (A9, A10)', () => {
+  const bare = (properties: any): any => ({ id: 'x', last_edited_time: '2026-11-01T00:00:00Z', properties });
+  it('reads the checkbox for a Bug and null for a Feature or an absent column', () => {
+    expect(pageToRow(bare({ Type: { type: 'select', select: { name: 'Bug' } }, Workaround: { type: 'checkbox', checkbox: false } })).hasWorkaround).toBe(false);
+    expect(pageToRow(bare({ Type: { type: 'select', select: { name: 'Bug' } }, Workaround: { type: 'checkbox', checkbox: true } })).hasWorkaround).toBe(true);
+    expect(pageToRow(bare({ Type: { type: 'select', select: { name: 'Feature' } }, Workaround: { type: 'checkbox', checkbox: true } })).hasWorkaround).toBeNull();
+    expect(pageToRow(bare({ Type: { type: 'select', select: { name: 'Bug' } } })).hasWorkaround).toBeNull();
+  });
+  it('reads Epic, User Story, ClickUp link and Started On as null when the database lacks them', () => {
+    const row = pageToRow(bare({ Name: { type: 'title', title: rt('x') } }));
+    expect(row).toMatchObject({ epic: null, userStory: null, clickupUrl: null });
+    expect(P.startedOn).toBe('Started On');
   });
 });
 
@@ -119,9 +153,11 @@ describe('writing a row (R3)', () => {
         'Source Bug ID',
         'Status',
         'Sub-area',
-        'Type'
+        'Type',
+        'Workaround'
       ].sort()
     );
+    expect(props.Workaround).toEqual({ checkbox: false });
     expect(props.Area).toEqual({ multi_select: [{ name: 'Invoicing' }, { name: 'Jobs' }] });
     expect(props.Status).toEqual({ status: { name: 'Open' } });
     expect(props.Type).toEqual({ select: { name: 'Bug' } });
@@ -129,6 +165,13 @@ describe('writing a row (R3)', () => {
     expect(props['Canvas Env']).toEqual({ select: { name: 'Prod' } });
     expect(props['Reported on']).toEqual({ date: { start: '2026-11-09' } });
     expect(props.Occurrences).toEqual({ number: 1 });
+  });
+
+  it('writes the Workaround checkbox for a Bug only (A9)', () => {
+    expect(buildRowProperties({ ...input, hasWorkaround: true }, { occurrencesType: 'number' }).Workaround).toEqual({ checkbox: true });
+    expect(buildRowProperties({ ...input, hasWorkaround: false }, { occurrencesType: 'number' }).Workaround).toEqual({ checkbox: false });
+    expect(buildRowProperties(input, { occurrencesType: 'number' }).Workaround).toEqual({ checkbox: false });
+    expect(buildRowProperties({ ...input, type: BugType.FEATURE, hasWorkaround: true }, { occurrencesType: 'number' }).Workaround).toBeUndefined();
   });
 
   it('leaves Occurrences alone once it is a formula', () => {
@@ -158,6 +201,8 @@ describe('writing a row (R3)', () => {
       'paragraph:$10',
       'heading_2:Actual behavior',
       none,
+      'heading_2:Workaround (If Applicable)',
+      none,
       'heading_2:Other notes',
       none,
       'heading_2:Environment',
@@ -168,6 +213,8 @@ describe('writing a row (R3)', () => {
   it('uses the Feature sections for a feature', () => {
     const blocks = buildBodyBlocks({ summary: 'Export', proposedIdea: 'CSV button', stepsToReproduce: 'n/a' }, BugType.FEATURE, null);
     expect(blocks.filter((b: any) => b.type === 'heading_2').map((b: any) => b.heading_2.rich_text[0].text.content)).toEqual(['Brief summary', 'Proposed idea', 'Other notes', 'Environment']);
+    const withWorkaround = buildBodyBlocks({ summary: 'Export', workaround: 'ignored' }, BugType.FEATURE, null);
+    expect(JSON.stringify(withWorkaround)).not.toContain('Workaround');
   });
 });
 

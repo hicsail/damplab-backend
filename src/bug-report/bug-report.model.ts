@@ -55,6 +55,14 @@ export class BugReport {
   subAreas?: string[];
 
   @Prop({ required: false })
+  @Field(() => Boolean, { nullable: true, description: 'Bug only: whether the reporter knows a workaround' })
+  hasWorkaround?: boolean;
+
+  @Prop({ required: false })
+  @Field(() => String, { nullable: true })
+  workaround?: string;
+
+  @Prop({ required: false })
   @Field(() => String, { nullable: true })
   proposedIdea?: string;
 

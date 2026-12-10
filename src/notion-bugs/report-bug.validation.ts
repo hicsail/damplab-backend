@@ -9,7 +9,16 @@ export interface ReportBugInputLike {
   importance: BugSeverity;
   areas: string[];
   subAreas?: string[] | null;
-  details: { summary: string; stepsToReproduce?: string | null; expected?: string | null; actual?: string | null; proposedIdea?: string | null; otherNotes?: string | null };
+  details: {
+    summary: string;
+    stepsToReproduce?: string | null;
+    expected?: string | null;
+    actual?: string | null;
+    proposedIdea?: string | null;
+    workaround?: string | null;
+    otherNotes?: string | null;
+  };
+  hasWorkaround?: boolean | null;
   canvasUrl?: string | null;
   canvasVersion?: string | null;
   userAgent?: string | null;
@@ -21,6 +30,8 @@ export interface NormalizedReport {
   areas: string[];
   subAreas: string[];
   details: Partial<Record<DetailKey, string>> & { summary: string };
+  /** Bug only; a Feature never carries it. */
+  hasWorkaround?: boolean;
   canvasUrl: string | null;
   canvasVersion: string | null;
   userAgent: string | null;
@@ -75,6 +86,7 @@ export function normalizeReportInput(input: ReportBugInputLike, options: { areas
     areas,
     subAreas,
     details: details as NormalizedReport['details'],
+    ...(input.type === BugType.BUG ? { hasWorkaround: !!input.hasWorkaround } : {}),
     canvasUrl,
     canvasVersion:
       String(input.canvasVersion ?? '')

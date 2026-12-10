@@ -32,6 +32,8 @@ export interface NotionBugRow {
   subItemIds: string[];
   sourceBugId: string | null;
   reportedOn: Date | null;
+  /** The Workaround checkbox; null for a Feature or when the column is absent. */
+  hasWorkaround: boolean | null;
   closedOn: Date | null;
   updatedAt: Date;
   url: string | null;
@@ -50,6 +52,8 @@ export interface NotionComment {
 export interface RowInput {
   name: string;
   type: BugType;
+  /** Bug only: written to the Workaround checkbox. */
+  hasWorkaround?: boolean;
   importance: BugSeverity;
   areas: string[];
   subAreas: string[];
@@ -83,6 +87,13 @@ function filesOf(p: any): NotionFile[] {
     .filter((f: NotionFile) => !!f.url);
 }
 
+/** The Workaround checkbox of a Bug row; null for a Feature or when the column is absent (A9). */
+function workaroundOf(page: any): boolean | null {
+  if (fromName(TYPE_NAMES, nameOf(prop(page, P.type))) === BugType.FEATURE) return null;
+  const v = prop(page, P.workaround)?.checkbox;
+  return typeof v === 'boolean' ? v : null;
+}
+
 export function pageToRow(page: any): NotionBugRow {
   const occ = prop(page, P.occurrences);
   const occValue = Number(occ?.type === 'formula' ? occ?.formula?.number : occ?.number);
@@ -111,6 +122,7 @@ export function pageToRow(page: any): NotionBugRow {
     subItemIds: relation(prop(page, P.subItems)),
     sourceBugId: orNull(text(prop(page, P.sourceBugId))),
     reportedOn: date(prop(page, P.reportedOn)),
+    hasWorkaround: workaroundOf(page),
     closedOn: date(prop(page, P.closedOn)),
     updatedAt: new Date(page?.last_edited_time ?? 0),
     url: page?.url ?? null,
@@ -148,6 +160,7 @@ export function buildRowProperties(r: RowInput, opts: { occurrencesType: string 
     [P.area]: { multi_select: r.areas.map((name) => ({ name })) },
     [P.subArea]: { multi_select: r.subAreas.map((name) => ({ name })) }
   };
+  if (r.type === BugType.BUG) props[P.workaround] = { checkbox: !!r.hasWorkaround };
   if (r.canvasUrl) props[P.canvasUrl] = { url: r.canvasUrl };
   if (r.canvasVersion) props[P.canvasVer] = { rich_text: richTextChunks(r.canvasVersion) };
   if (r.reporterName) props[P.reporter] = { rich_text: richTextChunks(r.reporterName) };

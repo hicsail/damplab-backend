@@ -116,6 +116,7 @@ describe('a merged parent is a summary for its children reporters (A7)', () => {
       sourceBugId: null,
       reportedOn: null,
       closedOn: null,
+      hasWorkaround: null,
       notionUrl: null,
       clickupUrl: null
     });

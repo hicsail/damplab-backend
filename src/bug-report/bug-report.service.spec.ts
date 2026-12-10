@@ -27,6 +27,28 @@ function harness() {
   return { service: new BugReportService(model), calls, model };
 }
 
+describe('BugReportService — Workaround (A9)', () => {
+  it('stores the flag and the text for a bug', async () => {
+    const { service, calls } = harness();
+    await service.createReport(
+      {
+        type: BugType.BUG,
+        name: 'n',
+        importance: BugSeverity.MINOR,
+        areas: ['Jobs'],
+        subAreas: [],
+        details: { summary: 's', workaround: 'Reload' },
+        hasWorkaround: true,
+        canvasUrl: null,
+        canvasVersion: null,
+        userAgent: null
+      },
+      { sub: 's1', name: 'Pat', email: 'pat@bu.edu', role: 'Client' }
+    );
+    expect(calls.created).toMatchObject({ hasWorkaround: true, workaround: 'Reload' });
+  });
+});
+
 describe('BugReportService — Notion intake fields', () => {
   it('saves the report with the reporter identity, tier and an empty Notion link', async () => {
     const { service, calls } = harness();

@@ -3,11 +3,12 @@ import { registerEnumType } from '@nestjs/graphql';
 /** Notion `Status` options, in database order (the board's column order). */
 export enum BugStatus {
   OPEN = 'OPEN',
-  ON_HOLD = 'ON_HOLD',
+  NEEDS_CLARIFICATION = 'NEEDS_CLARIFICATION',
   IN_PROGRESS = 'IN_PROGRESS',
-  BLOCKED = 'BLOCKED',
-  REVIEW = 'REVIEW',
-  CLOSED = 'CLOSED'
+  IN_REVIEW = 'IN_REVIEW',
+  DUPLICATE = 'DUPLICATE',
+  CANCELED = 'CANCELED',
+  COMPLETED = 'COMPLETED'
 }
 export enum BugType {
   BUG = 'BUG',

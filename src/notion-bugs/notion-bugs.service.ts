@@ -215,6 +215,7 @@ export class NotionBugsService {
       canComment: r.canComment,
       maxUploadBytes: r.maxUploadBytes,
       missingProperties: r.missingProperties,
+      statusMismatches: r.statusMismatches,
       error: r.errors.join(' ') || null
     };
   }

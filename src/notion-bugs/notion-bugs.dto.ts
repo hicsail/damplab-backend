@@ -30,6 +30,7 @@ export class BugDetails {
   @Field(() => String, { nullable: true }) stepsToReproduce?: string | null;
   @Field(() => String, { nullable: true }) expected?: string | null;
   @Field(() => String, { nullable: true }) actual?: string | null;
+  @Field(() => String, { nullable: true }) workaround?: string | null;
   @Field(() => String, { nullable: true }) proposedIdea?: string | null;
   @Field(() => String, { nullable: true }) otherNotes?: string | null;
 }
@@ -57,6 +58,7 @@ export class BugItem {
   @Field(() => [ID]) subItemIds: string[];
   @Field(() => ID, { nullable: true }) sourceBugId?: string | null;
   @Field(() => Date, { nullable: true }) reportedOn?: Date | null;
+  @Field(() => Boolean, { nullable: true, description: 'The Workaround checkbox; null for a Feature or when withheld' }) hasWorkaround?: boolean | null;
   @Field(() => Date, { nullable: true }) closedOn?: Date | null;
   @Field() updatedAt: Date;
   @Field(() => String, { nullable: true, description: 'Staff only' }) notionUrl?: string | null;
@@ -88,6 +90,7 @@ export class BugTrackerStatus {
   @Field({ description: 'False unless the write test ran (probeWrites) and succeeded' }) canComment: boolean;
   @Field(() => Float, { nullable: true }) maxUploadBytes?: number | null;
   @Field(() => [String]) missingProperties: string[];
+  @Field(() => [String], { description: 'Where the database Status options and Canvas statuses disagree, one plain line each' }) statusMismatches: string[];
   @Field(() => String, { nullable: true }) error?: string | null;
 }
 
@@ -106,6 +109,7 @@ export class BugDetailsInput {
   @Field(() => String, { nullable: true }) stepsToReproduce?: string | null;
   @Field(() => String, { nullable: true }) expected?: string | null;
   @Field(() => String, { nullable: true }) actual?: string | null;
+  @Field(() => String, { nullable: true }) workaround?: string | null;
   @Field(() => String, { nullable: true }) proposedIdea?: string | null;
   @Field(() => String, { nullable: true }) otherNotes?: string | null;
 }
@@ -115,6 +119,7 @@ export class ReportBugInput {
   @Field(() => BugType) type: BugType;
   @Field() name: string;
   @Field(() => BugSeverity) importance: BugSeverity;
+  @Field(() => Boolean, { nullable: true, description: 'Bug only: the Workaround checkbox. A Feature never stores it.' }) hasWorkaround?: boolean | null;
   @Field(() => [String]) areas: string[];
   @Field(() => [String], { nullable: true }) subAreas?: string[] | null;
   @Field(() => BugDetailsInput) details: BugDetailsInput;

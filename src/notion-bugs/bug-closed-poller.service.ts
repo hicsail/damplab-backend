@@ -12,8 +12,8 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 
 /**
  * Polls, rather than takes webhooks: one integration serves both envs and needs no public URL.
- * Each tick is one cheap query: Closed rows of this env with no Parent item, edited in the last day.
- * A duplicate (has a Parent item) never notifies on its own (R7); its reporter hears when the parent closes.
+ * Each tick is one cheap query: Completed rows of this env with no Parent item, edited in the last day.
+ * A duplicate (has a Parent item) never notifies on its own (R7); its reporter hears when the parent is completed.
  * A page's relation property lists at most 25 entries, so a parent with more duplicates notifies the first 25.
  */
 @Injectable()
@@ -59,7 +59,7 @@ export class BugClosedPoller implements OnModuleInit, OnModuleDestroy {
       const pages = await this.client.queryAll(this.settings.dataSourceId as string, {
         filter: {
           and: [
-            { property: P.status, status: { equals: STATUS_NAMES[BugStatus.CLOSED] } },
+            { property: P.status, status: { equals: STATUS_NAMES[BugStatus.COMPLETED] } },
             { property: P.canvasEnv, select: { equals: CANVAS_ENV_NAMES[this.settings.env!] } },
             { property: P.parent, relation: { is_empty: true } },
             { timestamp: 'last_edited_time', last_edited_time: { on_or_after: new Date(now.getTime() - DAY_MS).toISOString() } }

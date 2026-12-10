@@ -9,7 +9,7 @@ const closed = (id: string, src: string, subs: string[] = []): any => ({
   parent: { data_source_id: 'ds-1' },
   properties: {
     Name: { type: 'title', title: rt(`Row ${id}`) },
-    Status: { type: 'status', status: { name: 'Closed' } },
+    Status: { type: 'status', status: { name: 'Completed' } },
     'Canvas Env': { type: 'select', select: { name: 'Staging' } },
     'Source Bug ID': { type: 'rich_text', rich_text: rt(src) },
     'Sub-items': { type: 'relation', relation: subs.map((s) => ({ id: s })) }
@@ -38,13 +38,13 @@ function harness(pages: any[], reportsById: Record<string, any>, byPage: Record<
 }
 
 describe('BugClosedPoller (R7, R10)', () => {
-  it('asks Notion only for Closed rows in its own env, with no parent, edited in the last 24 h', async () => {
+  it('asks Notion only for Completed rows (so Canceled and Duplicate are never queried) in its own env, with no parent, edited in the last 24 h', async () => {
     const { poller, client } = harness([], {});
     await poller.tick(new Date('2026-11-12T12:00:00Z'));
     expect(client.queryAll).toHaveBeenCalledWith('ds-1', {
       filter: {
         and: [
-          { property: 'Status', status: { equals: 'Closed' } },
+          { property: 'Status', status: { equals: 'Completed' } },
           { property: 'Canvas Env', select: { equals: 'Staging' } },
           { property: 'Parent item', relation: { is_empty: true } },
           { timestamp: 'last_edited_time', last_edited_time: { on_or_after: '2026-11-11T12:00:00.000Z' } }

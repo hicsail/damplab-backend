@@ -53,6 +53,11 @@ describe('parseDetails', () => {
     const md = '## Brief summary\n\nTotal is off\n\n## Steps to reproduce\n\n_No information provided._\n\n## Expected behavior\n\n\\_No information provided.\\_\n\n## Other notes\n\nurgent';
     expect(parseDetails(md)).toEqual({ summary: 'Total is off', otherNotes: 'urgent' });
   });
+  it('reads the Workaround (If Applicable) section, and its placeholder as empty (A9)', () => {
+    expect(parseDetails('## Actual behavior\n\nx\n\n## Workaround (If Applicable)\n\nRe-open the tab\n\n## Other notes\n\ny')).toEqual({ actual: 'x', workaround: 'Re-open the tab', otherNotes: 'y' });
+    expect(parseDetails('## workaround (if applicable)\n\nlower case heading')).toEqual({ workaround: 'lower case heading' });
+    expect(parseDetails('## Workaround (If Applicable)\n\n_No information provided._\n\n## Other notes\n\ny')).toEqual({ otherNotes: 'y' });
+  });
   it('returns nothing for a hand-written page', () => {
     expect(parseDetails('Just some text')).toEqual({});
   });

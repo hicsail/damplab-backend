@@ -72,6 +72,7 @@ export class NotionBugWriterService {
           {
             name: report.name || report.description.slice(0, 120),
             type,
+            hasWorkaround: report.hasWorkaround,
             importance: report.severity ?? BugSeverity.MINOR,
             areas: reportAreas(report),
             subAreas: report.subAreas ?? [],
@@ -92,6 +93,7 @@ export class NotionBugWriterService {
             stepsToReproduce: report.stepsToReproduce,
             expected: report.expected,
             actual: report.actual,
+            workaround: report.workaround,
             proposedIdea: report.proposedIdea,
             otherNotes: report.otherNotes
           },

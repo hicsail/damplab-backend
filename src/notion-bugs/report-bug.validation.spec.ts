@@ -25,6 +25,7 @@ describe('normalizeReportInput (R2)', () => {
       areas: ['Invoicing'],
       subAreas: ['Invoice'],
       details: { summary: 'Off by $1', stepsToReproduce: '1. Open', actual: 'x' },
+      hasWorkaround: false,
       canvasUrl: 'https://canvas.damplab.org/jobs/1',
       canvasVersion: 'v0.10.0',
       userAgent: 'UA'
@@ -32,6 +33,19 @@ describe('normalizeReportInput (R2)', () => {
   });
   it('keeps only the Feature sections for a feature', () => {
     expect(normalizeReportInput({ ...base, type: BugType.FEATURE }, options).details).toEqual({ summary: 'Off by $1', proposedIdea: 'nope' });
+  });
+  it('keeps the Workaround flag and text for a bug (A9)', () => {
+    const out = normalizeReportInput({ ...base, hasWorkaround: true, details: { ...base.details, workaround: ' Reload the page ' } } as any, options);
+    expect(out.hasWorkaround).toBe(true);
+    expect(out.details.workaround).toBe('Reload the page');
+  });
+  it('drops both Workaround fields for a feature, whatever the client sent (A9)', () => {
+    const out = normalizeReportInput({ ...base, type: BugType.FEATURE, hasWorkaround: true, details: { ...base.details, workaround: 'sneaky' } } as any, options);
+    expect(out.hasWorkaround).toBeUndefined();
+    expect(out.details).toEqual({ summary: 'Off by $1', proposedIdea: 'nope' });
+  });
+  it('limits the Workaround text like the other detail fields (A9)', () => {
+    expect(() => normalizeReportInput({ ...base, details: { ...base.details, workaround: 'x'.repeat(10001) } } as any, options)).toThrow(BadRequestException);
   });
   it.each([
     ['an empty name', { name: '   ' }, 'Name is required.'],

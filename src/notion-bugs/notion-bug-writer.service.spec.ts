@@ -153,6 +153,31 @@ describe('reportBug (R3)', () => {
   });
 });
 
+describe('Workaround (A9)', () => {
+  it('writes the checkbox and the section on intake and again on retry, from the stored report', async () => {
+    const stored = { hasWorkaround: true, workaround: 'Reload the tab' };
+    const intake = harness({ report: stored });
+    await intake.writer.report({ ...input, hasWorkaround: true, details: { ...(input as any).details, workaround: 'Reload the tab' } } as any, reporter);
+    expect(intake.reports.createReport.mock.calls[0][0]).toMatchObject({ hasWorkaround: true, details: { workaround: 'Reload the tab' } });
+    const retry = harness({ report: stored });
+    await retry.writer.retry('r1');
+    for (const h of [intake, retry]) {
+      const body = h.client.createPage.mock.calls[0][0];
+      expect(body.properties.Workaround).toEqual({ checkbox: true });
+      const i = body.children.findIndex((b: any) => b.type === 'heading_2' && b.heading_2.rich_text[0].text.content === 'Workaround (If Applicable)');
+      expect(i).toBeGreaterThan(-1);
+      expect(body.children[i + 1].paragraph.rich_text[0].text.content).toBe('Reload the tab');
+    }
+  });
+  it('writes neither for a feature', async () => {
+    const { writer, client } = harness({ report: { type: BugType.FEATURE, hasWorkaround: true, workaround: 'x' } });
+    await writer.retry('r1');
+    const body = client.createPage.mock.calls[0][0];
+    expect(body.properties.Workaround).toBeUndefined();
+    expect(JSON.stringify(body.children)).not.toContain('Workaround');
+  });
+});
+
 describe('attachments (D7)', () => {
   it('lets only the reporter request upload URLs, under the report prefix, within the file rules', async () => {
     const { writer, attachments } = harness();

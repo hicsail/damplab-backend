@@ -1,6 +1,6 @@
 import { NotionApiError, NotionClient } from './notion.client';
 import { NotionBugSettings } from './notion-bug-settings';
-import { CANVAS_ENV_NAMES, EXPECTED_PROPERTY_TYPES, P, REQUIRED_PROPERTIES, STATUS_NAMES } from './notion-bug-schema';
+import { CANVAS_ENV_NAMES, EXPECTED_PROPERTY_TYPES, OPTIONAL_PROPERTIES, P, REQUIRED_PROPERTIES, STATUS_NAMES } from './notion-bug-schema';
 import { BugStatus } from './notion-bugs.enums';
 
 export interface NotionCheckResult {
@@ -14,6 +14,10 @@ export interface NotionCheckResult {
   canComment: boolean;
   maxUploadBytes: number | null;
   missingProperties: string[];
+  /** Optional columns the database lacks: a note, never an error (A10). */
+  optionalMissing: string[];
+  /** Where the database's Status options and Canvas's statuses disagree, one plain line each (A10). */
+  statusMismatches: string[];
   errors: string[];
   probedWrites: boolean;
 }
@@ -34,6 +38,22 @@ export function explainNotionError(err: unknown, doing: string): string {
 }
 
 /**
+ * Canvas's statuses against the database's, both ways. A database option Canvas does not know would
+ * read as Open. Skipped when the column or its option list cannot be read (a missing column is
+ * already reported).
+ */
+export function statusMismatches(statusProp: any): string[] {
+  const options: unknown = statusProp?.status?.options;
+  if (!Array.isArray(options)) return [];
+  const have = options.map((o: any) => String(o?.name ?? '')).filter(Boolean);
+  const known = Object.values(STATUS_NAMES);
+  return [
+    ...known.filter((n) => !have.includes(n)).map((n) => `Canvas expects the status "${n}"; the database has no such option.`),
+    ...have.filter((n) => !known.includes(n)).map((n) => `The database status "${n}" is unknown to Canvas (it would show as Open).`)
+  ];
+}
+
+/**
  * The connection check behind `npm run notion:check` and `bugTrackerStatus` (R1). With
  * `probeWrites` it creates one row in this env, comments on it and trashes it (D4); without, it
  * writes nothing and `canInsert`/`canComment` stay false.
@@ -50,6 +70,8 @@ export async function runNotionCheck(client: NotionClient, settings: NotionBugSe
     canComment: false,
     maxUploadBytes: null,
     missingProperties: [],
+    optionalMissing: [],
+    statusMismatches: [],
     errors: [],
     probedWrites: opts.probeWrites
   };
@@ -76,12 +98,15 @@ export async function runNotionCheck(client: NotionClient, settings: NotionBugSe
     r.missingProperties = REQUIRED_PROPERTIES.filter((p) => !have.includes(p));
     if (r.missingProperties.length) r.errors.push(`The database lacks these columns: ${r.missingProperties.join(', ')}.`);
     const props = ds?.properties ?? {};
-    for (const name of REQUIRED_PROPERTIES) {
+    r.optionalMissing = OPTIONAL_PROPERTIES.filter((p) => !have.includes(p));
+    for (const name of [...REQUIRED_PROPERTIES, ...OPTIONAL_PROPERTIES]) {
       const expected = EXPECTED_PROPERTY_TYPES[name];
       const actual = props[name]?.type;
       if (!expected || !have.includes(name) || expected.includes(actual)) continue;
       r.errors.push(`Column ${name} is type ${actual ?? 'unknown'}, but Canvas expected ${expected.join(' or ')}; it would read as empty.`);
     }
+    r.statusMismatches = statusMismatches(props[P.status]);
+    r.errors.push(...r.statusMismatches);
     await client.request('POST', `/data_sources/${dataSourceId}/query`, { page_size: 1 });
     r.canRead = true;
   } catch (err) {
@@ -134,6 +159,7 @@ export function formatNotionCheck(r: NotionCheckResult): string[] {
     lines.push(`Comment: ${write(r.canComment)}`);
     lines.push(`Upload limit: ${r.maxUploadBytes ? mb(r.maxUploadBytes) : 'unknown'}`);
     lines.push(`Missing properties: ${r.missingProperties.length ? r.missingProperties.join(', ') : 'none'}`);
+    if (r.optionalMissing.length) lines.push(`Optional columns not in this database (shown as empty): ${r.optionalMissing.join(', ')}`);
   }
   for (const e of r.errors) lines.push(`✗ ${e}`);
   if (!r.errors.length) lines.push('All checks passed.');

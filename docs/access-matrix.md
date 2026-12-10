@@ -76,7 +76,7 @@ access group. See `damplab-backend/src/pricing/pricing-groups.ts`.
 > row only to holders of `bugbacklog:view`. Comments are refused on rows of another env. The raw
 > `bugReports`/`bugReportById` queries require `bugbacklog:view`. A parent seen only because the caller's
 > own report was merged into it (`BugItem.mergedParent`) is a summary: name, type, status and occurrences;
-> body, files, comments, summary and every other field are withheld server-side (A7).
+> body, files, comments, summary and every other field are withheld server-side (A7). That includes `BugItem.hasWorkaround` (the Bug-only Workaround checkbox) and the Workaround section of the body (A9).
 
 `internal-fields:read` is **enforced** as of the catalog work. Without it:
 

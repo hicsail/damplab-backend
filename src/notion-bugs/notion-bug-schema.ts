@@ -35,10 +35,17 @@ export const P = {
   closedOn: 'Closed on',
   startedOn: 'Started On',
   files: 'Files',
+  workaround: 'Workaround',
   clickupLink: 'ClickUp link [Deprecated]'
 } as const;
 
-export const REQUIRED_PROPERTIES: readonly string[] = Object.freeze(Object.values(P));
+/**
+ * Columns the lab's database may not have: Canvas only displays them when present and reads them as
+ * null otherwise. A missing one is a note in `notion:check`, not a failure (A10).
+ */
+export const OPTIONAL_PROPERTIES: readonly string[] = Object.freeze([P.epic, P.userStory, P.clickupLink, P.startedOn]);
+/** Everything Canvas writes or depends on; a missing one fails `notion:check`. */
+export const REQUIRED_PROPERTIES: readonly string[] = Object.freeze(Object.values(P).filter((n) => !OPTIONAL_PROPERTIES.includes(n)));
 
 /**
  * The Notion property type(s) Canvas reads or writes for each column. A column of another type
@@ -70,16 +77,18 @@ export const EXPECTED_PROPERTY_TYPES: Record<string, readonly string[]> = Object
   [P.closedOn]: ['date'],
   [P.startedOn]: ['date'],
   [P.files]: ['files'],
+  [P.workaround]: ['checkbox'],
   [P.clickupLink]: ['url']
 });
 
 export const STATUS_NAMES: Record<BugStatus, string> = {
   [BugStatus.OPEN]: 'Open',
-  [BugStatus.ON_HOLD]: 'On hold',
-  [BugStatus.IN_PROGRESS]: 'In progress',
-  [BugStatus.BLOCKED]: 'Blocked',
-  [BugStatus.REVIEW]: 'Review',
-  [BugStatus.CLOSED]: 'Closed'
+  [BugStatus.NEEDS_CLARIFICATION]: 'Needs Clarification',
+  [BugStatus.IN_PROGRESS]: 'In Progress',
+  [BugStatus.IN_REVIEW]: 'In Review',
+  [BugStatus.DUPLICATE]: 'Duplicate',
+  [BugStatus.CANCELED]: 'Canceled',
+  [BugStatus.COMPLETED]: 'Completed'
 };
 export const TYPE_NAMES: Record<BugType, string> = { [BugType.BUG]: 'Bug', [BugType.FEATURE]: 'Feature' };
 export const IMPORTANCE_NAMES: Record<BugSeverity, string> = {
@@ -99,11 +108,8 @@ export function fromName<K extends string>(map: Record<K, string>, name: string 
 
 /** Used for the form when Notion is not configured (R13), so reporting still works. */
 export const DEFAULT_AREAS: readonly string[] = Object.freeze([
-  'Jobs',
   'My Bench & protocols',
   'Canvas & workflow editor',
-  'SOW & pricing',
-  'Inventory & equipment',
   'Catalog',
   'Lab Monitor',
   'Notifications & comments',
@@ -111,39 +117,38 @@ export const DEFAULT_AREAS: readonly string[] = Object.freeze([
   'Invoicing',
   'Navigation & layout',
   'Bug reporting',
-  'Infrastructure & data',
-  'Other'
+  'Jobs',
+  'Infrastructure & data'
 ]);
 export const DEFAULT_SUB_AREAS: readonly string[] = Object.freeze([
-  'Technician',
   'Pricing',
   'Parameter',
   'Operation',
   'Inventory',
   'Filter',
-  'Invoice',
   'Role Switch',
   'Notifications',
-  'Lab Monitor',
-  'MyBench',
   'SOW',
   'Protocols.io',
-  'Administrator',
-  'Client'
+  'Equipment',
+  'Document',
+  'Biosecurity',
+  'Data'
 ]);
 
-export type DetailKey = 'summary' | 'stepsToReproduce' | 'expected' | 'actual' | 'proposedIdea' | 'otherNotes';
+export type DetailKey = 'summary' | 'stepsToReproduce' | 'expected' | 'actual' | 'workaround' | 'proposedIdea' | 'otherNotes';
 /** Page-body section headings, one `##` per field for the Type, empty ones holding the placeholder (R3, A4). */
 export const DETAIL_HEADINGS: Record<DetailKey, string> = {
   summary: 'Brief summary',
   stepsToReproduce: 'Steps to reproduce',
   expected: 'Expected behavior',
   actual: 'Actual behavior',
+  workaround: 'Workaround (If Applicable)',
   proposedIdea: 'Proposed idea',
   otherNotes: 'Other notes'
 };
 export const DETAIL_ORDER: Record<BugType, DetailKey[]> = {
-  [BugType.BUG]: ['summary', 'stepsToReproduce', 'expected', 'actual', 'otherNotes'],
+  [BugType.BUG]: ['summary', 'stepsToReproduce', 'expected', 'actual', 'workaround', 'otherNotes'],
   [BugType.FEATURE]: ['summary', 'proposedIdea', 'otherNotes']
 };
 /** Written under a heading whose field was left empty, so every section is always there to fill in (A4). */

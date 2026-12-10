@@ -1,10 +1,12 @@
 import { NotionApiError } from './notion.client';
 import { explainNotionError, formatNotionCheck, PROBE_TITLE, runNotionCheck } from './notion-check';
 import { readNotionBugSettings } from './notion-bug-settings';
-import { EXPECTED_PROPERTY_TYPES, REQUIRED_PROPERTIES } from './notion-bug-schema';
+import { EXPECTED_PROPERTY_TYPES, OPTIONAL_PROPERTIES, REQUIRED_PROPERTIES, STATUS_NAMES } from './notion-bug-schema';
 
 const settings = readNotionBugSettings({ apiToken: 't', dataSourceId: 'ds1', canvasEnv: 'Staging' });
-const allProps = Object.fromEntries(REQUIRED_PROPERTIES.map((p) => [p, { type: EXPECTED_PROPERTY_TYPES[p][0] }]));
+const statusOptions = Object.values(STATUS_NAMES).map((name) => ({ name }));
+const allProps: any = Object.fromEntries([...REQUIRED_PROPERTIES, ...OPTIONAL_PROPERTIES].map((p) => [p, { type: EXPECTED_PROPERTY_TYPES[p][0] }]));
+allProps.Status = { type: 'status', status: { options: statusOptions } };
 
 function fakeClient(over: Partial<Record<string, jest.Mock>> = {}): any {
   return {
@@ -33,6 +35,8 @@ describe('runNotionCheck', () => {
       canComment: true,
       maxUploadBytes: 5242880,
       missingProperties: [],
+      optionalMissing: [],
+      statusMismatches: [],
       errors: [],
       probedWrites: true
     });
@@ -65,6 +69,47 @@ describe('runNotionCheck', () => {
     const r = await runNotionCheck(fakeClient({ getDataSource: jest.fn(async () => ({ title: [], properties: props })) }), settings, { probeWrites: false });
     expect(r.missingProperties).toEqual(['Importance']);
     expect(r.errors.join(' ')).toContain('Importance');
+  });
+
+  it('treats Workaround as required (A9)', async () => {
+    const props = { ...allProps } as any;
+    delete props.Workaround;
+    const r = await runNotionCheck(fakeClient({ getDataSource: jest.fn(async () => ({ title: [], properties: props })) }), settings, { probeWrites: false });
+    expect(r.missingProperties).toEqual(['Workaround']);
+    expect(r.errors.join(' ')).toContain('Workaround');
+  });
+
+  it('lists missing optional columns as a note, not an error (A10)', async () => {
+    const props = { ...allProps } as any;
+    for (const o of ['Epic', 'User Story', 'ClickUp link [Deprecated]', 'Started On']) delete props[o];
+    const r = await runNotionCheck(fakeClient({ getDataSource: jest.fn(async () => ({ title: [], properties: props })) }), settings, { probeWrites: false });
+    expect(r.errors).toEqual([]);
+    expect(r.missingProperties).toEqual([]);
+    expect(r.optionalMissing).toEqual(['Epic', 'User Story', 'ClickUp link [Deprecated]', 'Started On']);
+    const lines = formatNotionCheck(r);
+    expect(lines).toContain('Optional columns not in this database (shown as empty): Epic, User Story, ClickUp link [Deprecated], Started On');
+    expect(lines).toContain('All checks passed.');
+  });
+
+  it('still type-checks an optional column that is present (A10)', async () => {
+    const props = { ...allProps, Epic: { type: 'select' } } as any;
+    const r = await runNotionCheck(fakeClient({ getDataSource: jest.fn(async () => ({ title: [], properties: props })) }), settings, { probeWrites: false });
+    expect(r.errors[0]).toMatch(/Column Epic is type select/);
+  });
+
+  it('fails when the database lacks a status Canvas expects (A10)', async () => {
+    const props = { ...allProps, Status: { type: 'status', status: { options: statusOptions.filter((o) => o.name !== 'Duplicate') } } };
+    const r = await runNotionCheck(fakeClient({ getDataSource: jest.fn(async () => ({ title: [], properties: props })) }), settings, { probeWrites: false });
+    expect(r.statusMismatches).toEqual(['Canvas expects the status "Duplicate"; the database has no such option.']);
+    expect(r.errors).toContain(r.statusMismatches[0]);
+    expect(formatNotionCheck(r)).toContain(`✗ ${r.statusMismatches[0]}`);
+  });
+
+  it('fails when the database has a status Canvas does not know (A10)', async () => {
+    const props = { ...allProps, Status: { type: 'status', status: { options: [...statusOptions, { name: 'Blocked' }] } } };
+    const r = await runNotionCheck(fakeClient({ getDataSource: jest.fn(async () => ({ title: [], properties: props })) }), settings, { probeWrites: false });
+    expect(r.statusMismatches).toEqual(['The database status "Blocked" is unknown to Canvas (it would show as Open).']);
+    expect(r.errors).toContain(r.statusMismatches[0]);
   });
 
   it('reports a column whose Notion type is not what Canvas reads, e.g. Status as select', async () => {
@@ -128,6 +173,8 @@ describe('runNotionCheck', () => {
       canComment: false,
       maxUploadBytes: 5242880,
       missingProperties: [],
+      optionalMissing: [],
+      statusMismatches: [],
       errors: [],
       probedWrites: false
     });
