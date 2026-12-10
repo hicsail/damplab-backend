@@ -70,7 +70,9 @@ describe('runNotionCheck', () => {
     expect(r.missingProperties).toEqual(['Importance']);
     expect(r.errors).toEqual([]);
     expect(notionCheckFailed(r)).toBe(true);
-    expect(formatNotionCheck(r).filter((l) => l.startsWith('✗') && l.includes('Importance'))).toHaveLength(1);
+    const lines = formatNotionCheck(r);
+    expect(lines.filter((l) => l.startsWith('✗') && l.includes('Importance'))).toHaveLength(1);
+    expect(lines).not.toContain('All checks passed.'); // F44: the pass line reads notionCheckFailed, not r.errors
   });
 
   it('treats Workaround as required (A9)', async () => {
@@ -106,7 +108,9 @@ describe('runNotionCheck', () => {
     expect(r.statusMismatches).toEqual(['Canvas expects the status "Duplicate"; the database has no such option.']);
     expect(r.errors).toEqual([]);
     expect(notionCheckFailed(r)).toBe(true);
-    expect(formatNotionCheck(r).filter((l) => l === `✗ ${r.statusMismatches[0]}`)).toHaveLength(1);
+    const lines = formatNotionCheck(r);
+    expect(lines.filter((l) => l === `✗ ${r.statusMismatches[0]}`)).toHaveLength(1);
+    expect(lines).not.toContain('All checks passed.'); // F44
   });
 
   it('fails when the database has a status Canvas does not know (A10)', async () => {

@@ -21,7 +21,44 @@ const page = (id: string, env: string | null, src: string | null, extra: any = {
   ...extra.page
 });
 
+/** A data-source column as Notion returns it: its type, and that type's config (the options, for a select). */
+const col = (type: string, ...options: string[]): any => ({ type, [type]: options.length ? { options: options.map((name) => ({ name })) } : {} });
+/**
+ * The 🐞 Bug Triage columns at their live types, written out rather than derived from the schema
+ * constants, so a wrong constant fails here instead of matching. Status holds A8's seven options in
+ * database order. A fresh copy each call, so a spec can delete or retype a column.
+ */
+const liveProperties = (): Record<string, any> => ({
+  Name: col('title'),
+  Type: col('select', 'Bug', 'Feature'),
+  Status: col('status', 'Open', 'Needs Clarification', 'In Progress', 'In Review', 'Duplicate', 'Canceled', 'Completed'),
+  Importance: col('select', 'Blocker', 'Major', 'Minor', 'Cosmetic'),
+  Area: col('multi_select', 'Jobs', 'Invoicing'),
+  'Sub-area': col('multi_select', 'Pricing'),
+  Owner: col('people'),
+  Reporter: col('rich_text'),
+  'Reporter Email': col('email'),
+  'Reporter Role': col('select', 'Client'),
+  'Research Group': col('multi_select', 'DAMP'),
+  Epic: col('rich_text'),
+  'User Story': col('rich_text'),
+  'Canvas Env': col('select', 'Prod', 'Staging'),
+  'Canvas Ver': col('rich_text'),
+  'Canvas Link/URL': col('url'),
+  Occurrences: col('number'),
+  'Parent item': col('relation'),
+  'Sub-items': col('relation'),
+  'Source Bug ID': col('rich_text'),
+  'Reported on': col('date'),
+  'Closed on': col('date'),
+  'Started On': col('date'),
+  Files: col('files'),
+  Workaround: col('checkbox'),
+  'ClickUp link [Deprecated]': col('url')
+});
+
 function harness(pages: any[] = [page('p-mine', 'Staging', 'r1'), page('p-other', 'Staging', 'r9'), page('p-prod', 'Prod', 'r7')]): { service: NotionBugsService; client: any; reports: any } {
+  // Every method runNotionCheck calls is here, so status() reports only what the fixture gets wrong.
   const client: any = {
     queryAll: jest.fn(async () => pages),
     getPage: jest.fn(async (id: string) => pages.find((p) => p.id === id) ?? Promise.reject(new NotionApiError(404, 'object_not_found', 'x'))),
@@ -30,16 +67,12 @@ function harness(pages: any[] = [page('p-mine', 'Staging', 'r1'), page('p-other'
       { type: 'paragraph', paragraph: { rich_text: rt('It breaks') } }
     ]),
     listComments: jest.fn(async () => [{ id: 'c1', created_time: '2026-11-10T00:00:00Z', display_name: { resolved_name: 'Dana' }, rich_text: rt('Looking') }]),
-    getDataSource: jest.fn(async () => ({
-      title: rt('Bug Triage'),
-      properties: {
-        Area: { type: 'select', select: { options: [{ name: 'Jobs' }, { name: 'Invoicing' }] } },
-        'Sub-area': { type: 'multi_select', multi_select: { options: [{ name: 'Pricing' }] } },
-        'Research Group': { type: 'multi_select', multi_select: { options: [{ name: 'DAMP' }] } },
-        Occurrences: { type: 'number', number: {} }
-      }
-    })),
-    getMe: jest.fn(async () => ({ bot: { workspace_limits: { max_file_upload_size_in_bytes: 5 * 1024 * 1024 } } }))
+    getDataSource: jest.fn(async () => ({ title: rt('Bug Triage'), properties: liveProperties() })),
+    getMe: jest.fn(async () => ({ name: 'Canvas', bot: { workspace_name: 'DAMP Lab', workspace_limits: { max_file_upload_size_in_bytes: 5 * 1024 * 1024 } } })),
+    request: jest.fn(async () => ({ results: [] })),
+    createPage: jest.fn(async () => ({ id: 'probe1' })),
+    createComment: jest.fn(async () => ({ id: 'c-probe' })),
+    updatePage: jest.fn(async () => ({}))
   };
   const reports: any = {
     findIdsForReporter: jest.fn(async () => ['r1']),
@@ -243,21 +276,22 @@ describe('NotionBugsService.status (F21)', () => {
 });
 
 describe('NotionBugsService.status error line (F38)', () => {
-  it('reports status mismatches and missing columns in their arrays, not again in error', async () => {
+  it('leaves error null when the only failures are a missing column and status mismatches; they travel in their arrays', async () => {
     const { service, client: c } = harness();
-    const ds = await c.getDataSource();
-    c.getDataSource.mockResolvedValue({ ...ds, properties: { ...ds.properties, Status: { type: 'status', status: { options: [{ name: 'Open' }, { name: 'On hold' }] } } } });
+    const properties = liveProperties();
+    delete properties.Workaround;
+    properties.Status = col('status', 'Open', 'Needs Clarification', 'In Progress', 'In Review', 'Canceled', 'Completed', 'On hold');
+    c.getDataSource.mockResolvedValue({ title: rt('Bug Triage'), properties });
     const out = await service.status(false);
-    expect(out.statusMismatches.length).toBeGreaterThan(0);
-    expect(out.missingProperties.length).toBeGreaterThan(0);
-    // Asserts on the arrays, not on notion-check's wording, so rewording a line cannot hide a double display.
-    for (const line of out.statusMismatches) expect(out.error ?? '').not.toContain(line);
-    expect(out.error ?? '').not.toContain(out.missingProperties.join(', '));
+    expect(out.canRead).toBe(true);
+    expect(out.missingProperties).toEqual(['Workaround']);
+    expect(out.statusMismatches).toHaveLength(2); // no "Duplicate", an unknown "On hold"; notion-check.spec pins the wording
+    expect(out.error).toBeNull();
   });
-  it('still reports an unrelated failure in error', async () => {
+  it('still reports an unrelated failure in error: a revoked token', async () => {
     const { service, client: c } = harness();
-    c.getDataSource.mockRejectedValue(new NotionApiError(401, 'unauthorized', 'x'));
+    c.getMe.mockRejectedValue(new NotionApiError(401, 'unauthorized', 'API token is invalid.'));
     const out = await service.status(false);
-    expect(out.error).toBeTruthy();
+    expect(out.error).toContain('(401)');
   });
 });
