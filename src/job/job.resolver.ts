@@ -364,8 +364,8 @@ export class JobResolver {
     });
 
     // Deliberately not awaited: SecureDNA is a third party, and a slow or down
-    // synthclient must not be able to hang a customer's checkout. The job
-    // carries IN_PROGRESS until the run records a verdict.
+    // synthclient must not be able to hang a customer's checkout. A no-op while
+    // AUTO_SCREENING_ENABLED is off: a new job has no run until staff press Screen.
     this.jobScreeningService.screenJobInBackground(String(created._id), user.sub);
 
     return created;
@@ -374,7 +374,7 @@ export class JobResolver {
   /**
    * Staff-only. Screen an existing job again and wait for the verdict so the
    * Biosecurity card can show it without a second refresh. Submission still
-   * screens in the background; this is staff's **Screen**. A job still being
+   * screens nothing on its own; this is staff's **Screen**. A job still being
    * created is refused: it has not been submitted.
    *
    * The wait is bounded: each provider caps its own call (Aclid at
@@ -880,8 +880,9 @@ export class JobResolver {
       });
     }
 
-    // A resubmission is the one transition that can carry changed sequences, so
-    // it re-screens. Same fire-and-forget rule as the original submission.
+    // A resubmission can carry changed sequences, so it would re-screen. Same
+    // fire-and-forget call as on submission, and likewise a no-op while
+    // AUTO_SCREENING_ENABLED is off: staff's Screen creates the run.
     if (wasResubmission) {
       this.jobScreeningService.screenJobInBackground(String(updated._id), user.sub);
     }

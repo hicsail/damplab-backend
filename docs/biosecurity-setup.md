@@ -61,7 +61,7 @@ optional for them.
 
 **Acceptance record and kept sequence text.** Each acceptance from Submitted or Changes requested (override or not) freezes one `screening_acceptances` record: the Screen run and the KYC check the gate decided on, copied as values (status, verdict, dates, who ran them, the source job of a reused check, and the name, institute and email it covered), whether it was overridden, who accepted and which version. Refresh results never changes it, and re-accepting an already accepted job writes none. Each Screen also keeps the normalized text of every sequence it sent in `screening_run_sequences`, written apart from the run: a failure to keep it leaves the screen untouched and puts a note on the run (`sequenceTextNote`). Both are staff-only (`jobs:view-all`) and read through `jobScreeningAcceptances` and `screeningRunSequences`; the runs list never carries the text, and runs from before this change have none.
 
-**At deploy:** every job awaiting acceptance needs **KYC** pressed once (or the override), even if its old run's customer leg passed. Old runs' customer legs are not converted.
+**At deploy:** every job awaiting acceptance needs **KYC** pressed once, and **Screen** if its newest run is missing or stale (or the override), even if its old run's customer leg passed. Old runs' customer legs are not converted.
 
 ## KYC (customer screening)
 
@@ -83,4 +83,4 @@ per-account switch: a `showBiosecurity` attribute left on a Keycloak user is ign
    Aclid's verdict. A 401/403 means the key is wrong; a connection error means the URL is.
 2. For SecureDNA: start the synthclient and `curl -s -X POST "$SECUREDNA_API_URL/v1/screen"` should
    answer (not refuse the connection).
-3. In the app: flag a Text parameter, put a sequence of 30+ bp on a job, and submit it as a customer. Open the job as staff and wait for its screen, then press **KYC**. With Aclid unconfigured the KYC card reads *Not run* and Accept is refused with the KYC message.
+3. In the app: flag a Text parameter, put a sequence of 30+ bp on a job, and submit it as a customer. Open the job as staff and press **Screen**, then **KYC**. With Aclid unconfigured the KYC card reads *Not run* and Accept is refused with the KYC message.

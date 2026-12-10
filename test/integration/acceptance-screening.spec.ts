@@ -7,8 +7,8 @@ import { gql, gqlRaw, resetDb, seedService, startTestApp, stopTestApp, TestApp, 
 import * as F from './sow-flow';
 
 /**
- * The acceptance gate end to end: the real screening check and the real background screen
- * (every other integration spec stubs both). setup-env.ts blanks every Aclid key, so a screen of
+ * The acceptance gate end to end: the real screening check and the real Screen
+ * (every other integration spec stubs both). Submission screens nothing on its own: each job is screened by staff's Screen. setup-env.ts blanks every Aclid key, so a screen of
  * the fixtures, which flag nothing, completes with zero sequences and clears the Screen half.
  * A passed KYC is seeded straight into `kyc_checks`: a real one needs Aclid.
  *

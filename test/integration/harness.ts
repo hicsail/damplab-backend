@@ -248,9 +248,15 @@ export async function gqlRaw<T = any>(testApp: TestApp, actor: ActorName, query:
 
 /** Posts an operation and returns `data`, failing the test on any GraphQL error. */
 export async function gql<T = any>(testApp: TestApp, actor: ActorName, query: string, variables: Record<string, unknown> = {}): Promise<T> {
-  const body = await gqlRaw<T>(testApp, actor, query, variables);
+  const response = await request(testApp.app.getHttpServer()).post('/graphql').set('x-test-user', actor).send({ query, variables });
+  const body = response.body as GqlResponse<T>;
+  const status = response.status;
+  const text = response.text;
   if (body.errors?.length) {
     throw new Error(`GraphQL error as ${actor}: ${body.errors.map((e) => e.message).join('; ')}`);
+  }
+  if (body.data == null) {
+    throw new Error(`GraphQL response as ${actor} had no data (HTTP ${status}): ${text}`);
   }
   return body.data as T;
 }

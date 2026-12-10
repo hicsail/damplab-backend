@@ -320,7 +320,8 @@ export class Job {
   /**
    * Latest homology screening run. Written to IN_PROGRESS before SecureDNA is
    * called, so the card never has to infer "running" from an absent field —
-   * absent means a job that predates screening, which reads UNAVAILABLE.
+   * absent means a job nobody has pressed Screen on (or one that predates
+   * screening), which reads UNAVAILABLE.
    */
   @Prop({ type: Object, required: false })
   @Field(() => HomologyScreening, { nullable: true })

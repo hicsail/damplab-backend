@@ -253,7 +253,7 @@ describe('JobResolver.createJob — homology screening dispatch', () => {
     realm_access: { roles: [] }
   };
 
-  it('starts screening in the background with the new job id and the submitter, and does not wait for a verdict', async () => {
+  it('hands the new job to screenJobInBackground (a no-op while automatic screening is off) and does not wait for a verdict', async () => {
     const { resolver, screenJobInBackground, screenJob } = screeningHarness();
 
     const created = await resolver.createJob({ name: 'Submitted job', workflows: [] } as any, user);
