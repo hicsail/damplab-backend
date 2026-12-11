@@ -86,8 +86,13 @@ function harness(over: { report?: any; rowEnv?: string; isMine?: boolean; viaPar
       report.notionPageId = pageId;
     }),
     addAttachments: jest.fn(async (_id: string, a: any[]) => ({ ...report, attachments: a })),
-    addNotionFilesPending: jest.fn(async () => undefined),
-    clearNotionFilesPending: jest.fn(async () => undefined)
+    // the stored list follows the writes, as Mongo's $addToSet $each and $pull $in do
+    addNotionFilesPending: jest.fn(async (_id: string, keys: string[]) => {
+      report.notionFilesPending = Array.from(new Set([...(report.notionFilesPending ?? []), ...keys]));
+    }),
+    clearNotionFilesPending: jest.fn(async (_id: string, keys: string[]) => {
+      report.notionFilesPending = (report.notionFilesPending ?? []).filter((k: string) => !keys.includes(k));
+    })
   };
   const attachments: any = {
     createPresignedUploadAt: jest.fn(async (prefix: string, f: any) => ({ ...f, key: `${prefix}uuid-${f.filename}`, uploadUrl: 'https://s3/put' })),
@@ -360,6 +365,45 @@ describe('retryBugToNotion', () => {
     expect(client.createPage).toHaveBeenCalled();
     expect(client.updatePage).toHaveBeenCalled();
     expect(item.id).toBe('page-1');
+  });
+  const neverInNotion = (): any => {
+    const files = [
+      { filename: 'a.png', key: pendingKey, contentType: 'image/png', size: 2 },
+      { filename: 'b.png', key: 'bugs/r1/attachments/uuid-b.png', contentType: 'image/png', size: 2 }
+    ];
+    // intake found no row, so both keys were marked pending (F52)
+    return { attachments: files, notionFilesPending: files.map((a) => a.key) };
+  };
+  const refuseA = async (name: string): Promise<string> => {
+    if (name === 'a.png') throw new Error('Notion refused it');
+    return `fu-${name}`;
+  };
+  it('creates the row, then refuses naming the file not copied; the row stays, and the next Retry re-pushes only that file (F56)', async () => {
+    const h = harness({ report: neverInNotion() });
+    h.client.uploadFile.mockImplementation(refuseA);
+    const refused = await h.writer.retry('r1').catch((e: unknown) => e);
+    expect(refused).toBeInstanceOf(ServiceUnavailableException);
+    expect((refused as Error).message).toBe('1 file still could not be copied to Notion: a.png.');
+    expect(h.client.createPage).toHaveBeenCalledTimes(1);
+    expect(h.report.notionPageId).toBe('page1');
+    expect(h.client.updatePage).toHaveBeenCalledWith('page1', { properties: { Files: { files: [{ type: 'file_upload', file_upload: { id: 'fu-b.png' }, name: 'b.png' }] } } });
+    expect(h.report.notionFilesPending).toEqual([pendingKey]);
+
+    h.client.uploadFile.mockClear().mockImplementation(async (name: string) => `fu-${name}`);
+    await expect(h.writer.retry('r1')).resolves.toMatchObject({ id: 'page-1' });
+    expect(h.client.createPage).toHaveBeenCalledTimes(1);
+    expect(h.client.queryAll).toHaveBeenCalledTimes(1);
+    expect(h.reports.claimNotionInsert).toHaveBeenCalledTimes(1);
+    expect(h.client.uploadFile.mock.calls.map((c: any[]) => c[0])).toEqual(['a.png']);
+    expect(h.report.notionFilesPending).toEqual([]);
+  });
+  it('links an existing row by Source Bug ID and refuses the same way when a file does not copy (F56)', async () => {
+    const h = harness({ report: neverInNotion(), existingRows: [{ id: 'Page-9', last_edited_time: '2026-11-12T00:00:00Z', parent: { data_source_id: 'ds-1' }, properties: {} }] });
+    h.client.uploadFile.mockImplementation(refuseA);
+    await expect(h.writer.retry('r1')).rejects.toThrow('1 file still could not be copied to Notion: a.png.');
+    expect(h.client.createPage).not.toHaveBeenCalled();
+    expect(h.reports.setNotionPageId).toHaveBeenCalledWith('r1', 'page9');
+    expect(h.report.notionFilesPending).toEqual([pendingKey]);
   });
   it('links an existing row with this Source Bug ID instead of creating a duplicate', async () => {
     const { writer, client, reports } = harness({ existingRows: [{ id: 'Page-9', last_edited_time: '2026-11-12T00:00:00Z', parent: { data_source_id: 'ds-1' }, properties: {} }] });

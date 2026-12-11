@@ -201,6 +201,11 @@ export class NotionBugWriterService {
     return failed;
   }
 
+  /**
+   * Retry's one contract, on both paths (F53, F56): it resolves only when the report has its row and nothing is
+   * pending. Otherwise it refuses naming the files still pending. A row created or linked before the refusal stays,
+   * so the next Retry takes the linked path and never creates a second one.
+   */
   async retry(reportId: string): Promise<BugItem> {
     const first = await this.reports.findById(reportId);
     if (!first) throw new NotFoundException('Bug report not found.');
@@ -209,11 +214,7 @@ export class NotionBugWriterService {
       // F46: the row exists and some files never reached it. Re-push only those; never create a second row.
       if (!this.settings.configured) throw new ServiceUnavailableException('The bug tracker is not connected to Notion.');
       const toRetry = (first.attachments ?? []).filter((a) => pending.includes(a.key));
-      const still = await this.pushFiles(reportId, toRetry);
-      if (still.length) {
-        const names = still.map((k) => toRetry.find((a) => a.key === k)?.filename || fileNameFromKey(k));
-        throw new ServiceUnavailableException(`${still.length} ${still.length === 1 ? 'file' : 'files'} still could not be copied to Notion: ${names.join(', ')}.`);
-      }
+      await this.pushFilesOrRefuse(reportId, toRetry);
       return this.itemFor(first, first.notionPageId);
     }
     if (first.notionPageId) throw new BadRequestException('This report is already in Notion.');
@@ -242,8 +243,17 @@ export class NotionBugWriterService {
       pageId = await this.insertClaimed(report);
       if (!pageId) throw new ServiceUnavailableException('Notion did not accept the row; try again later.');
     }
-    await this.pushFiles(reportId, report.attachments ?? []);
+    // The row is linked from here on; a file that does not copy refuses this Retry, not the row (F56).
+    await this.pushFilesOrRefuse(reportId, report.attachments ?? []);
     return this.itemFor(report, pageId);
+  }
+
+  /** Pushes the files, then refuses with the names of any still pending, so staff see why (F53, F56). */
+  private async pushFilesOrRefuse(reportId: string, attachments: BugAttachment[]): Promise<void> {
+    const still = await this.pushFiles(reportId, attachments);
+    if (!still.length) return;
+    const names = still.map((k) => attachments.find((a) => a.key === k)?.filename || fileNameFromKey(k));
+    throw new ServiceUnavailableException(`${still.length} ${still.length === 1 ? 'file' : 'files'} still could not be copied to Notion: ${names.join(', ')}.`);
   }
 
   private async itemFor(report: BugReport, pageId: string): Promise<BugItem> {
