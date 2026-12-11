@@ -238,7 +238,13 @@ export class NotionBugWriterService {
     let pageId: string;
     if (existing.length) {
       pageId = String(existing[0].id);
-      await this.reports.setNotionPageId(reportId, normalizeNotionId(pageId));
+      try {
+        await this.reports.setNotionPageId(reportId, normalizeNotionId(pageId));
+      } catch (err: any) {
+        // F59: the row is in Notion; only the link write failed. Staff get a plain message, never the raw Mongo text.
+        this.logger.error(`Notion row ${pageId} exists for bug report ${reportId} but linking it failed: ${err?.message}`);
+        throw new ServiceUnavailableException('The Notion row exists but could not be linked to this report yet; try again in a minute.');
+      }
       this.bugs.invalidateList();
     } else {
       if (!(await this.reports.claimNotionInsert(reportId))) {

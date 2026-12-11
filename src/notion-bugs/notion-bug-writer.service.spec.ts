@@ -405,6 +405,23 @@ describe('retryBugToNotion', () => {
     expect(h.reports.setNotionPageId).toHaveBeenCalledWith('r1', 'page9');
     expect(h.report.notionFilesPending).toEqual([pendingKey]);
   });
+  it('refuses with a plain message, logging the page id, when the existing row is found but the link write fails (F59)', async () => {
+    const h = harness({ report: neverInNotion(), existingRows: [{ id: 'Page-9', last_edited_time: '2026-11-12T00:00:00Z', parent: { data_source_id: 'ds-1' }, properties: {} }] });
+    h.reports.setNotionPageId.mockRejectedValue(new Error('mongo down'));
+    const logged = jest.spyOn((h.writer as any).logger, 'error').mockImplementation(() => undefined);
+    const refused = await h.writer.retry('r1').catch((e: unknown) => e);
+    expect(refused).toBeInstanceOf(ServiceUnavailableException);
+    expect((refused as Error).message).toBe('The Notion row exists but could not be linked to this report yet; try again in a minute.');
+    expect((refused as Error).message).not.toContain('mongo down');
+    expect(logged).toHaveBeenCalledWith(expect.stringContaining('Page-9'));
+    expect(logged).toHaveBeenCalledWith(expect.stringContaining('mongo down'));
+    expect(h.client.createPage).not.toHaveBeenCalled();
+    expect(h.reports.claimNotionInsert).not.toHaveBeenCalled();
+    expect(h.client.uploadFile).not.toHaveBeenCalled();
+    expect(h.client.updatePage).not.toHaveBeenCalled();
+    expect(h.bugs.invalidateList).not.toHaveBeenCalled();
+    expect(h.report.notionFilesPending).toEqual(neverInNotion().notionFilesPending);
+  });
   it('links an existing row with this Source Bug ID instead of creating a duplicate', async () => {
     const { writer, client, reports } = harness({ existingRows: [{ id: 'Page-9', last_edited_time: '2026-11-12T00:00:00Z', parent: { data_source_id: 'ds-1' }, properties: {} }] });
     await writer.retry('r1');
