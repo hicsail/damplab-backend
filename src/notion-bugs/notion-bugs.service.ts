@@ -77,6 +77,12 @@ export class NotionBugsService {
       researchGroups: options(P.researchGroup),
       occurrencesType: props[P.occurrences]?.type ?? null
     };
+    if (!value.areas.length) {
+      // F47: a readable database with no Areas options (the column was renamed or removed) is as unusable as an outage:
+      // serve the defaults, lenient, and never cache them as the live schema. A missing column lands in "Not yet in Notion".
+      this.logger.warn('The Notion database has no Areas options; serving the built-in defaults.');
+      return { ...value, areas: [...DEFAULT_AREAS], subAreas: value.subAreas.length ? value.subAreas : [...DEFAULT_SUB_AREAS], fromDefaults: true };
+    }
     this.schemaCache = { at: Date.now(), value };
     return value;
   }

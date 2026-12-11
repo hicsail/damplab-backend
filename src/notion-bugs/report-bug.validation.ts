@@ -64,13 +64,13 @@ export function normalizeReportInput(input: ReportBugInputLike, options: { areas
 
   const details: Partial<Record<DetailKey, string>> = {};
   for (const key of DETAIL_ORDER[type]) {
+    // A11 (F50): the Workaround text only travels with the ticked box, so an unticked one is dropped before its length is checked.
+    if (key === 'workaround' && !input.hasWorkaround) continue;
     const v = String((input.details as any)?.[key] ?? '').trim();
     if (v.length > DETAIL_MAX) bad('Each details field is limited to 10,000 characters.');
     if (v) details[key] = v;
   }
   if (!details.summary) bad('Brief summary is required.');
-  // A11: the Workaround text only travels with the ticked box. (A Feature never had either; the order above drops it.)
-  if (!input.hasWorkaround) delete details.workaround;
 
   const canvasUrl: string | null = String(input.canvasUrl ?? '').trim() || null;
   if (canvasUrl && canvasUrl.length > CANVAS_URL_MAX) bad(`Canvas Link/URL must be ${CANVAS_URL_MAX} characters or fewer.`);

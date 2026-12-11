@@ -52,11 +52,18 @@ describe('normalizeReportInput (R2)', () => {
       expect(out.details.workaround).toBeUndefined();
     }
   });
+  it('drops an over-long Workaround text when the box is not ticked, instead of refusing (F50)', () => {
+    const long = { ...base, details: { ...base.details, workaround: 'x'.repeat(10001) } } as any;
+    for (const hasWorkaround of [false, undefined]) {
+      expect(normalizeReportInput({ ...long, hasWorkaround }, options).details.workaround).toBeUndefined();
+    }
+    expect(() => normalizeReportInput({ ...long, hasWorkaround: true }, options)).toThrow(BadRequestException);
+  });
   it('refuses Type Other (A13)', () => {
     expect(() => normalizeReportInput({ ...base, type: BugType.OTHER } as any, options)).toThrow('Type must be Bug or Feature.');
   });
   it('limits the Workaround text like the other detail fields (A9)', () => {
-    expect(() => normalizeReportInput({ ...base, details: { ...base.details, workaround: 'x'.repeat(10001) } } as any, options)).toThrow(BadRequestException);
+    expect(() => normalizeReportInput({ ...base, hasWorkaround: true, details: { ...base.details, workaround: 'x'.repeat(10001) } } as any, options)).toThrow(BadRequestException);
   });
   it.each([
     ['an empty name', { name: '   ' }, 'Name is required.'],

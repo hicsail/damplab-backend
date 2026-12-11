@@ -2,7 +2,9 @@ import { ForbiddenException, ServiceUnavailableException } from '@nestjs/common'
 import { NotionApiError } from './notion.client';
 import { NotionBugsService } from './notion-bugs.service';
 import { readNotionBugSettings } from './notion-bug-settings';
-import { CanvasEnv } from './notion-bugs.enums';
+import { BugSeverity } from '../bug-report/bug-report.model';
+import { BugType, CanvasEnv } from './notion-bugs.enums';
+import { normalizeReportInput } from './report-bug.validation';
 
 const settings = readNotionBugSettings({ apiToken: 't', dataSourceId: 'ds-1', canvasEnv: 'Staging', listCacheSeconds: 45 });
 const rt = (s: string): { plain_text: string }[] => [{ plain_text: s }];
@@ -224,6 +226,33 @@ describe('NotionBugsService when Notion is unreachable (F14)', () => {
     c.getDataSource.mockRejectedValueOnce(down());
     await expect(service.schemaInfo()).resolves.toMatchObject({ fromDefaults: true });
     await expect(service.schemaInfo()).resolves.toMatchObject({ areas: ['Jobs', 'Invoicing'] });
+  });
+});
+
+describe('NotionBugsService when the database has no Areas options (F47)', () => {
+  const withoutAreas = (): ReturnType<typeof harness> => {
+    const h = harness();
+    h.client.getDataSource.mockResolvedValue({ title: [{ plain_text: 'Bugs' }], properties: { ...liveProperties(), Areas: undefined } });
+    return h;
+  };
+
+  it('serves the built-in defaults, flagged, so a report is still accepted', async () => {
+    const { service } = withoutAreas();
+    const schema = await service.schemaInfo();
+    expect(schema.fromDefaults).toBe(true);
+    expect(schema.areas).toContain('Invoicing');
+    const normalized = normalizeReportInput({ type: BugType.BUG, name: 'n', importance: BugSeverity.MINOR, areas: ['Invoicing'], details: { summary: 's' } } as any, {
+      ...schema,
+      lenient: !!schema.fromDefaults
+    });
+    expect(normalized.areas).toEqual(['Invoicing']);
+  });
+
+  it('does not cache the defaults as the live schema', async () => {
+    const { service, client: c } = withoutAreas();
+    await service.schemaInfo();
+    await service.schemaInfo();
+    expect(c.getDataSource).toHaveBeenCalledTimes(2);
   });
 });
 

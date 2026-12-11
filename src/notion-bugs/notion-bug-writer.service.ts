@@ -146,35 +146,69 @@ export class NotionBugWriterService {
     return updated;
   }
 
-  /** Copies uploads into the row's Files, once, while Files is empty (D7). A PATCH replaces the list. */
-  async pushFiles(reportId: string, attachments: BugAttachment[]): Promise<void> {
+  /**
+   * Copies uploads into the row's Files. Each file on its own (F46): one that fails stays out and its key is
+   * recorded on the report as pending; the rest still reach the row. A PATCH replaces the list, so the first
+   * push runs only while Files is empty (D7); `append` (staff Retry of pending files) keeps what the row holds.
+   */
+  async pushFiles(reportId: string, attachments: BugAttachment[], opts: { append?: boolean } = {}): Promise<void> {
     if (!attachments.length) return;
+    const failed: string[] = [];
     try {
       const report = await this.reports.findById(reportId);
       if (!report?.notionPageId) return;
       const page = await this.client.getPage(report.notionPageId);
-      if ((page?.properties?.[P.files]?.files ?? []).length) {
+      const held: any[] = page?.properties?.[P.files]?.files ?? [];
+      if (held.length && !opts.append) {
         this.logger.warn(`Row ${report.notionPageId} already holds files; not overwriting them.`);
         return;
       }
       const limit = await this.bugs.maxUploadBytes();
       const files: any[] = [];
+      const copied: string[] = [];
       for (const a of attachments) {
         if (a.size > limit) continue;
-        const obj = await this.attachments.getObject(a.key);
-        const name = (a.filename || fileNameFromKey(a.key)).slice(0, NOTION_FILE_NAME_MAX);
-        const uploadId = await this.client.uploadFile(name, a.contentType || obj.contentType, obj.bytes);
-        files.push({ type: 'file_upload', file_upload: { id: uploadId }, name });
+        try {
+          const obj = await this.attachments.getObject(a.key);
+          const name = (a.filename || fileNameFromKey(a.key)).slice(0, NOTION_FILE_NAME_MAX);
+          const uploadId = await this.client.uploadFile(name, a.contentType || obj.contentType, obj.bytes);
+          files.push({ type: 'file_upload', file_upload: { id: uploadId }, name });
+          copied.push(a.key);
+        } catch (err: any) {
+          failed.push(a.key);
+          this.logger.warn(`Could not copy ${a.filename || a.key} of bug report ${reportId} into Notion: ${err?.message}`);
+        }
       }
-      if (files.length) await this.client.updatePage(report.notionPageId, { properties: { [P.files]: { files } } });
+      if (files.length) {
+        try {
+          await this.client.updatePage(report.notionPageId, { properties: { [P.files]: { files: [...(opts.append ? held : []), ...files] } } });
+          await this.reports.clearNotionFilesPending(reportId, copied).catch(() => undefined);
+        } catch (err: any) {
+          failed.push(...copied);
+          this.logger.warn(`Could not attach the copied files of bug report ${reportId} to its Notion row: ${err?.message}`);
+        }
+      }
     } catch (err: any) {
       this.logger.warn(`Could not copy files of bug report ${reportId} into Notion: ${err?.message}`);
+      failed.push(...attachments.map((a) => a.key).filter((k) => !failed.includes(k)));
     }
+    if (failed.length) await this.reports.addNotionFilesPending(reportId, failed).catch(() => undefined);
   }
 
   async retry(reportId: string): Promise<BugItem> {
     const first = await this.reports.findById(reportId);
     if (!first) throw new NotFoundException('Bug report not found.');
+    const pending = first.notionFilesPending ?? [];
+    if (first.notionPageId && pending.length) {
+      // F46: the row exists and some files never reached it. Re-push only those; never create a second row.
+      if (!this.settings.configured) throw new ServiceUnavailableException('The bug tracker is not connected to Notion.');
+      await this.pushFiles(
+        reportId,
+        (first.attachments ?? []).filter((a) => pending.includes(a.key)),
+        { append: true }
+      );
+      return this.itemFor(first, first.notionPageId);
+    }
     if (first.notionPageId) throw new BadRequestException('This report is already in Notion.');
     if (!this.settings.configured) throw new ServiceUnavailableException('The bug tracker is not connected to Notion.');
     // The shared database must never get a second row for one report: look for one by Source Bug ID,
@@ -202,6 +236,10 @@ export class NotionBugWriterService {
       if (!pageId) throw new ServiceUnavailableException('Notion did not accept the row; try again later.');
     }
     await this.pushFiles(reportId, report.attachments ?? []);
+    return this.itemFor(report, pageId);
+  }
+
+  private async itemFor(report: BugReport, pageId: string): Promise<BugItem> {
     const row = pageToRow(await this.client.getPage(pageId));
     return toBugItem(row, { staff: true, env: this.settings.env, myReportIds: new Set() }, { isMine: false, viaParent: false }, report.description);
   }

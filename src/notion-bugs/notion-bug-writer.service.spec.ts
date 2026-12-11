@@ -85,7 +85,9 @@ function harness(over: { report?: any; rowEnv?: string; isMine?: boolean; viaPar
     setNotionPageId: jest.fn(async (_id: string, pageId: string) => {
       report.notionPageId = pageId;
     }),
-    addAttachments: jest.fn(async (_id: string, a: any[]) => ({ ...report, attachments: a }))
+    addAttachments: jest.fn(async (_id: string, a: any[]) => ({ ...report, attachments: a })),
+    addNotionFilesPending: jest.fn(async () => undefined),
+    clearNotionFilesPending: jest.fn(async () => undefined)
   };
   const attachments: any = {
     createPresignedUploadAt: jest.fn(async (prefix: string, f: any) => ({ ...f, key: `${prefix}uuid-${f.filename}`, uploadUrl: 'https://s3/put' })),
@@ -195,6 +197,34 @@ describe('attachments (D7)', () => {
     expect(client.updatePage).toHaveBeenCalledWith('page-1', { properties: { Files: { files: [{ type: 'file_upload', file_upload: { id: 'fu-a.png' }, name: 'a.png' }] } } });
   });
 
+  const two = [
+    { filename: 'a.png', key: 'bugs/r1/attachments/uuid-a.png', contentType: 'image/png', size: 2 },
+    { filename: 'b.png', key: 'bugs/r1/attachments/uuid-b.png', contentType: 'image/png', size: 2 }
+  ];
+
+  it('copies each file on its own: one failed upload does not drop the other, and its key is recorded as pending (F46)', async () => {
+    const { writer, client, reports, report } = harness();
+    report.notionPageId = 'page-1';
+    client.uploadFile.mockImplementation(async (name: string) => {
+      if (name === 'a.png') throw new Error('Notion refused it');
+      return `fu-${name}`;
+    });
+    await writer.addAttachments('r1', two, reporter);
+    expect(client.updatePage).toHaveBeenCalledWith('page-1', { properties: { Files: { files: [{ type: 'file_upload', file_upload: { id: 'fu-b.png' }, name: 'b.png' }] } } });
+    expect(reports.addNotionFilesPending).toHaveBeenCalledWith('r1', ['bugs/r1/attachments/uuid-a.png']);
+  });
+
+  it('records every key as pending when the one update of Files fails (F46)', async () => {
+    const { writer, client, reports, report } = harness();
+    report.notionPageId = 'page-1';
+    client.updatePage.mockRejectedValueOnce(new Error('boom'));
+    await writer.addAttachments('r1', two, reporter);
+    expect(reports.addNotionFilesPending).toHaveBeenCalledWith(
+      'r1',
+      two.map((a) => a.key)
+    );
+  });
+
   it('refuses a key from another report, and never overwrites Files already in Notion', async () => {
     const { writer } = harness();
     await expect(writer.addAttachments('r1', [{ filename: 'a.png', key: 'bugs/r2/attachments/uuid-a.png', contentType: 'image/png', size: 2 }], reporter)).rejects.toBeInstanceOf(ForbiddenException);
@@ -242,6 +272,43 @@ describe('Notion insert claim', () => {
 });
 
 describe('retryBugToNotion', () => {
+  const pendingKey = 'bugs/r1/attachments/uuid-a.png';
+  const kept = { name: 'b.png', type: 'file', file: { url: 'https://notion/b.png', expiry_time: '2026-12-10T12:00:00Z' } };
+  const linked = (pending: string[]): any => ({
+    report: {
+      notionPageId: 'page-1',
+      notionFilesPending: pending,
+      attachments: [
+        { filename: 'a.png', key: pendingKey, contentType: 'image/png', size: 2 },
+        { filename: 'b.png', key: 'bugs/r1/attachments/uuid-b.png', contentType: 'image/png', size: 2 }
+      ]
+    },
+    existingFiles: [kept]
+  });
+  it('on a linked report, re-pushes only the pending files, keeps the ones already there, and clears each that succeeds (F46)', async () => {
+    const { writer, client, reports, attachments } = harness(linked([pendingKey]));
+    const item = await writer.retry('r1');
+    expect(client.createPage).not.toHaveBeenCalled();
+    expect(client.queryAll).not.toHaveBeenCalled();
+    expect(reports.claimNotionInsert).not.toHaveBeenCalled();
+    expect(attachments.getObject).toHaveBeenCalledTimes(1);
+    expect(attachments.getObject).toHaveBeenCalledWith(pendingKey);
+    expect(client.updatePage).toHaveBeenCalledWith('page-1', { properties: { Files: { files: [kept, { type: 'file_upload', file_upload: { id: 'fu-a.png' }, name: 'a.png' }] } } });
+    expect(reports.clearNotionFilesPending).toHaveBeenCalledWith('r1', [pendingKey]);
+    expect(item.id).toBe('page-1');
+  });
+  it('leaves a file pending when its retry fails again (F46)', async () => {
+    const { writer, client, reports } = harness(linked([pendingKey]));
+    client.uploadFile.mockRejectedValue(new Error('still refused'));
+    await writer.retry('r1');
+    expect(client.updatePage).not.toHaveBeenCalled();
+    expect(reports.clearNotionFilesPending).not.toHaveBeenCalled();
+  });
+  it('still refuses a linked report with nothing pending (F46)', async () => {
+    const { writer, client } = harness(linked([]));
+    await expect(writer.retry('r1')).rejects.toBeInstanceOf(BadRequestException);
+    expect(client.updatePage).not.toHaveBeenCalled();
+  });
   it('creates the row, copies the files and returns the item', async () => {
     const { writer, client } = harness({ report: { attachments: [{ filename: 'a.png', key: 'bugs/r1/attachments/uuid-a.png', contentType: 'image/png', size: 2 }] } });
     const item = await writer.retry('r1');

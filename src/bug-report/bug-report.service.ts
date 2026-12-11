@@ -123,10 +123,21 @@ export class BugReportService {
     await this.bugReportModel.updateOne({ _id: id }, { $set: { notionPageId: pageId } }).exec();
   }
 
-  /** New-style reports (they have a name) that never reached Notion (D11). Legacy ones went to ClickUp. */
+  async addNotionFilesPending(id: string, keys: string[]): Promise<void> {
+    if (keys.length) await this.bugReportModel.updateOne({ _id: id }, { $addToSet: { notionFilesPending: { $each: keys } } }).exec();
+  }
+
+  async clearNotionFilesPending(id: string, keys: string[]): Promise<void> {
+    if (keys.length) await this.bugReportModel.updateOne({ _id: id }, { $pull: { notionFilesPending: { $in: keys } } }).exec();
+  }
+
+  /**
+   * New-style reports (they have a name) that never reached Notion (D11), or reached it with files that were not
+   * copied (F46). Legacy ones went to ClickUp.
+   */
   async findPendingNotion(): Promise<BugReport[]> {
     return this.bugReportModel
-      .find({ notionPageId: null, name: { $exists: true, $ne: null } })
+      .find({ name: { $exists: true, $ne: null }, $or: [{ notionPageId: null }, { notionFilesPending: { $exists: true, $ne: [] } }] })
       .sort({ createdAt: -1 })
       .exec();
   }

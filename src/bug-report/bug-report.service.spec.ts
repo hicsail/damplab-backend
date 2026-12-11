@@ -132,6 +132,17 @@ describe('BugReportService — Notion intake fields', () => {
   it('lists only new-style reports that never reached Notion (D11)', async () => {
     const { service, calls } = harness();
     await service.findPendingNotion();
-    expect(calls.find).toEqual({ notionPageId: null, name: { $exists: true, $ne: null } });
+    expect(calls.find).toEqual({
+      name: { $exists: true, $ne: null },
+      $or: [{ notionPageId: null }, { notionFilesPending: { $exists: true, $ne: [] } }]
+    });
+  });
+
+  it('records and clears the attachment keys that did not reach Notion (F46)', async () => {
+    const { service, calls } = harness();
+    await service.addNotionFilesPending('a', ['k1']);
+    expect(calls.update).toEqual({ q: { _id: 'a' }, u: { $addToSet: { notionFilesPending: { $each: ['k1'] } } } });
+    await service.clearNotionFilesPending('a', ['k1']);
+    expect(calls.update).toEqual({ q: { _id: 'a' }, u: { $pull: { notionFilesPending: { $in: ['k1'] } } } });
   });
 });

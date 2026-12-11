@@ -96,6 +96,11 @@ export class BugReport {
   @Prop({ type: Date, required: false, default: null })
   notionClaimedAt?: Date | null;
 
+  /** S3 keys of attachments that failed to copy into the row's Files; staff Retry re-pushes them (F46). */
+  @Prop({ type: [String], default: undefined })
+  @Field(() => [String], { nullable: true, description: 'Staff: attachment keys that were not copied to Notion yet' })
+  notionFilesPending?: string[];
+
   /** Set when BUG_RESOLVED was sent; a report is notified at most once (R10). */
   @Prop({ type: Date, required: false, default: null })
   closedNotifiedAt?: Date | null;
