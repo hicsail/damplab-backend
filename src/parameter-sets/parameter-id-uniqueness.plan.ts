@@ -5,6 +5,7 @@
  * loads the collections and writes the changes.
  */
 import { isOtherTextEntryId, otherTextEntryId, otherTextParentId } from '../workflow/utils/other-option.util';
+import { screeningRunChanges } from './parameter-id-uniqueness.screening';
 import { firstFreeId, setParameterBaseId } from './parameter-id.util';
 
 /** The raw collections, as `db.collection(name).find({}).toArray()` returns them. */
@@ -278,14 +279,25 @@ export function planParameterIdUniqueness(data: MigrationData): MigrationPlan {
     });
   }
 
+  const sortedJobs = [...jobIds].sort();
+  const written = order.flatMap((collection) => changes[collection]);
+  const after = {
+    parameterSets: withChanges(data.parameterSets, 'parametersets', written),
+    services: withChanges(data.services, 'damplabservices', written),
+    nodes: withChanges(data.nodes, 'workflownodes', written)
+  };
+  const screening = screeningRunChanges(data, after, sortedJobs);
+  changes.screening_runs.push(...screening.changes);
+  counts.screeningRuns = screening.changes.length;
+
   return {
     renames,
     overrides,
     changes: order.flatMap((collection) => changes[collection]),
     operations,
     counts,
-    jobIds: [...jobIds].sort(),
-    screeningRunsNotRestamped: [],
+    jobIds: sortedJobs,
+    screeningRunsNotRestamped: screening.notRestamped,
     legacyNodes
   };
 }

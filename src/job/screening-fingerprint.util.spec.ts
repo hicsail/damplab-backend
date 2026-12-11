@@ -1,5 +1,14 @@
 import { TABLE_PARAM_TYPE } from '../workflow/utils/sample-sheet.util';
-import { computeAnswersFingerprint, computeScreeningFingerprint, FlaggedAnswer, flaggedAnswerValue, runFingerprintMatches, screeningCustomerDetails } from './screening-fingerprint.util';
+import {
+  computeAnswersFingerprint,
+  computeScreeningFingerprint,
+  FlaggedAnswer,
+  flaggedAnswerOf,
+  flaggedAnswerValue,
+  nodeFlaggedAnswers,
+  runFingerprintMatches,
+  screeningCustomerDetails
+} from './screening-fingerprint.util';
 
 const customer = { name: 'Ada', company: 'BU', email: 'a@bu.edu' };
 const insert: FlaggedAnswer = { nodeId: 'n1', paramId: 'insert', values: ['ATGC'] };
@@ -76,5 +85,28 @@ describe('fingerprint versions (biosecurity-evaluate-and-tweak behaviour 6)', ()
     expect(runFingerprintMatches({ fingerprint: 'L', fingerprintVersion: null }, current)).toBe(true);
     expect(runFingerprintMatches({ fingerprint: 'A' }, current)).toBe(false);
     expect(runFingerprintMatches({ fingerprint: null, fingerprintVersion: 2 }, current)).toBe(false);
+  });
+});
+
+describe('nodeFlaggedAnswers (shared with the parameter-id migration)', () => {
+  const flagged = { id: 'insert', name: 'Insert', type: 'string', screening: true };
+  it('collects each flagged parameter that has a value, in parameter order', () => {
+    const params = [{ id: 'notes', type: 'string' }, flagged, { id: 'empty', type: 'string', screening: true }];
+    const answers = nodeFlaggedAnswers('rf1', params, [
+      { id: 'insert', value: ' ATGC ' },
+      { id: 'notes', value: 'x' },
+      { id: 'empty', value: '' }
+    ]);
+    expect(answers).toEqual([{ nodeId: 'rf1', paramId: 'insert', values: ['ATGC'], screeningFields: [] }]);
+  });
+  it('flaggedAnswerOf is null for no value, and a Table carries its screening columns', () => {
+    expect(flaggedAnswerOf('rf1', flagged, undefined)).toBeNull();
+    const table = { id: 'plate', type: 'table', screeningFields: [' seq ', 'name', 'seq'] };
+    expect(flaggedAnswerOf('rf1', table, { key: 'k', filename: 'p.xlsx' })).toEqual({
+      nodeId: 'rf1',
+      paramId: 'plate',
+      values: [{ key: 'k', filename: 'p.xlsx' }],
+      screeningFields: ['name', 'seq']
+    });
   });
 });
