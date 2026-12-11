@@ -56,11 +56,15 @@ export class NotionBugWriterService {
       this.logger.warn(`Bug report ${id} is already in Notion or has an insert in flight; not creating a row.`);
       return null;
     }
-    return this.insertClaimed(report);
+    const out = await this.insertClaimed(report);
+    return out?.linked ? out.pageId : null;
   }
 
-  /** The claim on this report is held. Releases it only when no row was created. */
-  private async insertClaimed(report: BugReport): Promise<string | null> {
+  /**
+   * The claim on this report is held. Releases it only when no row was created. Resolves null when Notion did not
+   * take the row, or the row's id and whether it was linked to the report (F57: a created row may fail to link).
+   */
+  private async insertClaimed(report: BugReport): Promise<{ pageId: string; linked: boolean } | null> {
     const id = String((report as any)._id);
     let page: any;
     try {
@@ -112,12 +116,12 @@ export class NotionBugWriterService {
       try {
         await this.reports.setNotionPageId(id, normalizeNotionId(page.id));
         this.bugs.invalidateList();
-        return page.id;
+        return { pageId: page.id, linked: true };
       } catch (err: any) {
         this.logger.error(`Notion row ${page.id} was created for bug report ${id} but linking it failed (attempt ${attempt}): ${err?.message}`);
       }
     }
-    return null;
+    return { pageId: page.id, linked: false };
   }
 
   private async ownReport(bugId: string, user: User): Promise<BugReport> {
@@ -231,7 +235,7 @@ export class NotionBugWriterService {
     const report = await this.reports.findById(reportId);
     if (!report) throw new NotFoundException('Bug report not found.');
     if (report.notionPageId) throw new BadRequestException('This report is already in Notion.');
-    let pageId: string | null;
+    let pageId: string;
     if (existing.length) {
       pageId = String(existing[0].id);
       await this.reports.setNotionPageId(reportId, normalizeNotionId(pageId));
@@ -240,8 +244,11 @@ export class NotionBugWriterService {
       if (!(await this.reports.claimNotionInsert(reportId))) {
         throw new ServiceUnavailableException('A Notion insert for this report is already in progress, try again shortly.');
       }
-      pageId = await this.insertClaimed(report);
-      if (!pageId) throw new ServiceUnavailableException('Notion did not accept the row; try again later.');
+      const out = await this.insertClaimed(report);
+      if (!out) throw new ServiceUnavailableException('Notion did not accept the row; try again later.');
+      // F57: Notion took the row but the link failed. The claim stays, so a later Retry finds it by Source Bug ID.
+      if (!out.linked) throw new ServiceUnavailableException('The Notion row was created but is not linked to this report yet. Retry in a couple of minutes to link it.');
+      pageId = out.pageId;
     }
     // The row is linked from here on; a file that does not copy refuses this Retry, not the row (F56).
     await this.pushFilesOrRefuse(reportId, report.attachments ?? []);

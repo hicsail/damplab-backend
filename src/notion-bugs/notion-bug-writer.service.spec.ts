@@ -418,6 +418,30 @@ describe('retryBugToNotion', () => {
     await expect(writer.retry('r1')).rejects.toBeInstanceOf(BadRequestException);
     expect(client.createPage).not.toHaveBeenCalled();
   });
+  it('says the row was created but is not linked yet when linking fails after Notion took it, and keeps the claim (F57)', async () => {
+    const { writer, client, reports } = harness();
+    reports.setNotionPageId.mockRejectedValue(new Error('mongo down'));
+    jest.spyOn((writer as any).logger, 'error').mockImplementation(() => undefined);
+    const refused = await writer.retry('r1').catch((e: unknown) => e);
+    expect(refused).toBeInstanceOf(ServiceUnavailableException);
+    expect((refused as Error).message).toBe('The Notion row was created but is not linked to this report yet. Retry in a couple of minutes to link it.');
+    expect((refused as Error).message).not.toContain('mongo down');
+    expect(client.createPage).toHaveBeenCalledTimes(1);
+    expect(reports.releaseNotionClaim).not.toHaveBeenCalled();
+    expect(client.updatePage).not.toHaveBeenCalled();
+  });
+  it('still says Notion did not accept the row when createPage fails, and releases the claim (F57)', async () => {
+    const { writer, reports } = harness({
+      createPage: jest.fn(async () => {
+        throw new Error('validation_error: raw Notion text');
+      })
+    });
+    const refused = await writer.retry('r1').catch((e: unknown) => e);
+    expect(refused).toBeInstanceOf(ServiceUnavailableException);
+    expect((refused as Error).message).toBe('Notion did not accept the row; try again later.');
+    expect(reports.releaseNotionClaim).toHaveBeenCalledWith('r1');
+    expect(reports.setNotionPageId).not.toHaveBeenCalled();
+  });
   it('does not create a row when the Notion lookup fails', async () => {
     const { writer, client } = harness();
     client.queryAll.mockRejectedValueOnce(new Error('boom'));
