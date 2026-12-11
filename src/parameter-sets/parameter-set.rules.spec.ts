@@ -1,5 +1,5 @@
 import { BadRequestException } from '@nestjs/common';
-import { normalizeSetName, normalizeSetParameters } from './parameter-set.rules';
+import { crossSetParameterIdError, normalizeSetName, normalizeSetParameters } from './parameter-set.rules';
 import { effectiveParameters, setsByIdMap } from '../services/effective-parameters';
 
 describe('normalizeSetName', () => {
@@ -70,4 +70,21 @@ it('refuses a set parameter whose screening flag breaks the rules (biosecurity-u
   expect(() => normalizeSetParameters([{ id: 'n', name: 'Cycles', type: 'number', screening: true }])).toThrow(
     'Parameter “Cycles”: Only Text, Table and File Upload parameters can require screening.'
   );
+});
+
+describe('crossSetParameterIdError (pins 6, 7)', () => {
+  const gel = { name: 'Gel', parameters: [{ id: 'ladder' }, { id: 'stain' }] };
+  const message = 'Parameter id "ladder" is already used by the set "Gel". Parameter ids must be unique across all parameter sets.';
+
+  it('refuses an id another set has, naming that set', () => {
+    expect(crossSetParameterIdError([{ id: 'moclo_ladder' }, { id: 'ladder' }], new Set(), [gel])).toBe(message);
+  });
+
+  it('accepts an id this set already stored, even when another set shares it (grandfathered)', () => {
+    expect(crossSetParameterIdError([{ id: 'ladder' }], new Set(['ladder']), [gel])).toBeNull();
+  });
+
+  it('accepts ids no other set has', () => {
+    expect(crossSetParameterIdError([{ id: 'moclo_ladder' }], new Set(), [gel, { name: 'Empty' }])).toBeNull();
+  });
 });

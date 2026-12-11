@@ -3,7 +3,7 @@ import { InjectModel } from '@nestjs/mongoose';
 import mongoose, { Model } from 'mongoose';
 import { ParameterSet, ParameterSetDocument } from './parameter-set.model';
 import { CreateParameterSet, ParameterSetChange } from './dtos/parameter-set.input';
-import { normalizeSetName, normalizeSetParameters } from './parameter-set.rules';
+import { crossSetParameterIdError, normalizeSetName, normalizeSetParameters } from './parameter-set.rules';
 import { DampLabServices } from '../services/damplab-services.services';
 import { DampLabService } from '../services/models/damplab-service.model';
 import { findParameterSetClashes, ParameterSetLike, setsByIdMap } from '../services/effective-parameters';
@@ -31,6 +31,7 @@ export class ParameterSetsService {
     const name = normalizeSetName(input.name);
     await this.assertNameFree(name);
     const parameters = normalizeSetParameters(input.parameters);
+    await this.assertIdsFreeAcrossSets(parameters, []);
     await this.dampLabServices.assertScreeningTemplatesMatch(parameters);
     return this.model.create({ name, description: input.description?.trim() || undefined, parameters });
   }
@@ -46,6 +47,7 @@ export class ParameterSetsService {
     if (changes.description !== undefined) patch.description = changes.description?.trim() || null;
     if (changes.parameters !== undefined && changes.parameters !== null) {
       patch.parameters = normalizeSetParameters(changes.parameters, existing.parameters);
+      await this.assertIdsFreeAcrossSets(patch.parameters as any[], existing.parameters, id);
       await this.dampLabServices.assertScreeningTemplatesMatch(patch.parameters);
       await this.assertNoClashOnOperations(existing, patch.parameters as any[], (patch.name as string) ?? existing.name);
     }
@@ -68,6 +70,16 @@ export class ParameterSetsService {
   private async assertNameFree(name: string, exceptId?: string): Promise<void> {
     const clash = await this.model.findOne({ name: { $regex: `^${escapeRegex(name)}$`, $options: 'i' } }).exec();
     if (clash && String(clash._id) !== String(exceptId)) throw new BadRequestException(`A parameter set named "${clash.name}" already exists.`);
+  }
+
+  /** Pins 6–7: an id this write introduces may not be one another set already has. */
+  private async assertIdsFreeAcrossSets(parameters: any[], stored: unknown, exceptId?: string): Promise<void> {
+    const storedIds = new Set((Array.isArray(stored) ? stored : []).map((p: any) => String(p?.id ?? '')));
+    const introduced = parameters.map((p) => String(p.id)).filter((pid) => !storedIds.has(pid));
+    if (introduced.length === 0) return;
+    const others = (await this.model.find({ 'parameters.id': { $in: introduced } }).exec()).filter((set) => String(set._id) !== String(exceptId));
+    const error = crossSetParameterIdError(parameters, storedIds, others);
+    if (error) throw new BadRequestException(error);
   }
 
   /** Pin 7: a set edit may not give any operation using it the same parameter id twice. */

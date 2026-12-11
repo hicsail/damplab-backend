@@ -54,10 +54,36 @@ describe('ParameterSetsService', () => {
     await expect(svc.update(SET_A, { name: 'BUFFERS' })).resolves.toMatchObject({ name: 'BUFFERS' });
   });
 
-  it('refuses a parameter change that would clash on an operation using the set, naming the operation (pin 7)', async () => {
+  const tooShared = 'Parameter id "kit" is already used by the set "Cleanup". Parameter ids must be unique across all parameter sets.';
+
+  it('refuses to create a set with a parameter id another set has (pin 6)', async () => {
+    const { svc, model } = build([cleanup]);
+    await expect(svc.create({ name: 'Plates', parameters: [{ id: 'kit' }] })).rejects.toThrow(tooShared);
+    expect(model.create).not.toHaveBeenCalled();
+  });
+
+  it('refuses an update that adds an id another set has (pin 7)', async () => {
+    const { svc, model } = build([buffers, cleanup]);
+    await expect(svc.update(SET_A, { parameters: [{ id: 'buffer' }, { id: 'kit' }] })).rejects.toThrow(tooShared);
+    expect(model.updateOne).not.toHaveBeenCalled();
+  });
+
+  it('refuses an update that changes a stored id to one another set has (pin 7)', async () => {
+    const { svc } = build([buffers, cleanup]);
+    await expect(svc.update(SET_A, { parameters: [{ id: 'kit' }] })).rejects.toThrow(tooShared);
+  });
+
+  it('accepts an update keeping an id it already stored that another set shares (grandfathered, pin 7)', async () => {
+    const sharing = { _id: SET_A, name: 'Buffers', parameters: [{ id: 'buffer' }, { id: 'kit' }] };
+    const { svc } = build([sharing, cleanup]);
+    await expect(svc.update(SET_A, { parameters: [{ id: 'buffer' }, { id: 'kit' }, { id: 'ph' }] })).resolves.toBeDefined();
+  });
+
+  it('still refuses a save that leaves an operation with one id from two sets (pin 9)', async () => {
+    const sharing = { _id: SET_A, name: 'Buffers', parameters: [{ id: 'buffer' }, { id: 'kit' }] };
     const pcr = { _id: 'op1', name: 'PCR', parameterSetIds: [SET_A, SET_B] };
-    const { svc, model } = build([buffers, cleanup], [pcr]);
-    await expect(svc.update(SET_A, { parameters: [{ id: 'kit' }] })).rejects.toThrow(/"PCR"/);
+    const { svc, model } = build([sharing, cleanup], [pcr]);
+    await expect(svc.update(SET_A, { parameters: [{ id: 'buffer' }, { id: 'kit' }, { id: 'ph' }] })).rejects.toThrow(/"PCR"/);
     expect(model.updateOne).not.toHaveBeenCalled();
   });
 

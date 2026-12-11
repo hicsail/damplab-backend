@@ -38,3 +38,25 @@ export function normalizeSetParameters(raw: unknown, previous: unknown = []): an
   }
   return parameters;
 }
+
+/**
+ * Pins 6–7 (parameter-id-uniqueness): a parameter id this write introduces —
+ * one not already stored on this set — may not be one another set has. Ids
+ * the set already stored are accepted even when shared: they predate the rule,
+ * and the migration renames them.
+ */
+export function crossSetParameterIdError(parameters: ReadonlyArray<{ id: string }>, storedIds: ReadonlySet<string>, otherSets: ReadonlyArray<{ name: string; parameters?: unknown }>): string | null {
+  const owners = new Map<string, string>();
+  for (const set of otherSets) {
+    for (const p of Array.isArray(set.parameters) ? set.parameters : []) {
+      const id = p && typeof p === 'object' && typeof (p as any).id === 'string' ? (p as any).id : '';
+      if (id !== '' && !owners.has(id)) owners.set(id, set.name);
+    }
+  }
+  for (const { id } of parameters) {
+    if (storedIds.has(id)) continue;
+    const other = owners.get(id);
+    if (other !== undefined) return `Parameter id "${id}" is already used by the set "${other}". Parameter ids must be unique across all parameter sets.`;
+  }
+  return null;
+}
