@@ -4,6 +4,7 @@
  * changes with them. Pure: the script (migrate-parameter-id-uniqueness.ts)
  * loads the collections and writes the changes.
  */
+import { isOtherTextEntryId, otherTextEntryId, otherTextParentId } from '../workflow/utils/other-option.util';
 import { firstFreeId, setParameterBaseId } from './parameter-id.util';
 
 /** The raw collections, as `db.collection(name).find({}).toArray()` returns them. */
@@ -123,4 +124,168 @@ export function planRenames(data: MigrationData): ParameterRename[] {
     }
   }
   return renames;
+}
+
+/** `doc` with `value` at the dotted `path`; every container on the path is copied, nothing is mutated. */
+export function withValueAt(doc: any, path: string, value: unknown): any {
+  const [head, ...rest] = path.split('.');
+  const copy: any = Array.isArray(doc) ? [...doc] : { ...doc };
+  copy[head] = rest.length === 0 ? value : withValueAt(doc?.[head], rest.join('.'), value);
+  return copy;
+}
+
+/** The documents as they will be once `collection`'s changes are written. */
+export function withChanges(docs: any[], collection: string, changes: FieldChange[]): any[] {
+  const mine = changes.filter((c) => c.collection === collection);
+  return docs.map((doc) => mine.filter((c) => String(c.documentId) === String(doc._id)).reduce((d, c) => withValueAt(d, c.path, c.newValue), doc));
+}
+
+/** Every comparison in a condition tree, with the path of the object that holds it. */
+function comparisonsAt(condition: unknown, path: string, out: Array<{ comparison: any; path: string }> = []): Array<{ comparison: any; path: string }> {
+  if (isRecord(condition) && Array.isArray(condition.all)) condition.all.forEach((c: unknown, i: number) => comparisonsAt(c, `${path}.all.${i}`, out));
+  else if (isRecord(condition) && Array.isArray(condition.any)) condition.any.forEach((c: unknown, i: number) => comparisonsAt(c, `${path}.any.${i}`, out));
+  else if (isRecord(condition) && typeof condition.parameterId === 'string') out.push({ comparison: condition, path });
+  return out;
+}
+
+const qualifierOf = (comparison: any): string | undefined => (typeof comparison.parameterSetId === 'string' && comparison.parameterSetId !== '' ? comparison.parameterSetId : undefined);
+
+/** The id an answer, "Other" text or snapshot entry moves to, if it moves. */
+function movedId(id: unknown, moves: ReadonlyMap<string, string>): string | undefined {
+  if (typeof id !== 'string') return undefined;
+  if (moves.has(id)) return moves.get(id);
+  if (isOtherTextEntryId(id) && moves.has(otherTextParentId(id))) return otherTextEntryId(moves.get(otherTextParentId(id))!);
+  return undefined;
+}
+
+export function planParameterIdUniqueness(data: MigrationData): MigrationPlan {
+  const renames = planRenames(data);
+  const order = ['workflownodes', 'job_versions', 'screening_runs', 'damplabservices', 'parametersets'] as const;
+  const changes: Record<typeof order[number], FieldChange[]> = { workflownodes: [], job_versions: [], screening_runs: [], damplabservices: [], parametersets: [] };
+  const push = (collection: typeof order[number], documentId: unknown, path: string, oldValue: unknown, newValue: unknown): void => {
+    changes[collection].push({ collection, documentId, path, oldValue, newValue });
+  };
+  const counts = { nodes: 0, versionNodes: 0, conditions: 0, screeningRuns: 0 };
+  const renamed = new Map(renames.map((r) => [`${r.setId}\u0000${r.oldId}`, r.newId] as const));
+  const renamedIn = (setId: string, id: string): string | undefined => renamed.get(`${setId}\u0000${id}`);
+  const setsById = new Map(data.parameterSets.map((s) => [String(s._id), s] as const));
+  const renamedSetIds = new Set(renames.map((r) => r.setId));
+
+  // 1. Per operation: which answers move, and which own parameters move with their set.
+  const overrides: OverrideRename[] = [];
+  const answerMoves = new Map<string, Map<string, string>>();
+  const ownMoves = new Map<string, Map<string, string>>();
+  const operations: Array<{ id: string; name: string }> = [];
+  for (const service of data.services) {
+    const serviceId = String(service._id);
+    const setIds = setIdsOf(service);
+    const own = new Set(idsOf(service));
+    const moves = new Map<string, string>();
+    const ownMoved = new Map<string, string>();
+    for (const r of renames) {
+      if (!setIds.includes(r.setId) || moves.has(r.oldId)) continue;
+      if (own.has(r.oldId)) {
+        moves.set(r.oldId, r.newId);
+        ownMoved.set(r.oldId, r.newId);
+        overrides.push({ serviceId, serviceName: service.name, setId: r.setId, oldId: r.oldId, newId: r.newId });
+      } else if (setIds.find((id) => idsOf(setsById.get(id)).includes(r.oldId)) === r.setId) {
+        moves.set(r.oldId, r.newId);
+      }
+    }
+    if (setIds.some((id) => renamedSetIds.has(id))) operations.push({ id: serviceId, name: service.name });
+    if (moves.size > 0) answerMoves.set(serviceId, moves);
+    if (ownMoved.size > 0) ownMoves.set(serviceId, ownMoved);
+  }
+
+  // Which job each live node belongs to.
+  const jobOfWorkflow = new Map<string, string>();
+  for (const job of data.jobs) for (const wf of job.workflows ?? []) jobOfWorkflow.set(String(wf), String(job._id));
+  const jobOfNode = new Map<string, string>();
+  for (const wf of data.workflows) for (const n of wf.nodes ?? []) if (jobOfWorkflow.has(String(wf._id))) jobOfNode.set(String(n), jobOfWorkflow.get(String(wf._id))!);
+  const jobIds = new Set<string>();
+  const legacyNodes: string[] = [];
+
+  /** Rewrites one node's answers and snapshot under `prefix`; returns how many fields changed. */
+  const rewriteNode = (collection: 'workflownodes' | 'job_versions', documentId: unknown, prefix: string, n: any, moves: ReadonlyMap<string, string>, label: string): number => {
+    let changed = 0;
+    if (isRecord(n.formData) && formDataIds(n.formData).some((id) => movedId(id, moves) !== undefined)) legacyNodes.push(label);
+    for (const field of ['formData', 'parameterSnapshot'] as const) {
+      if (!Array.isArray(n[field])) continue;
+      n[field].forEach((entry: any, k: number) => {
+        const next = movedId(entry?.id, moves);
+        if (next === undefined) return;
+        push(collection, documentId, `${prefix}${field}.${k}.id`, entry.id, next);
+        changed += 1;
+      });
+    }
+    return changed;
+  };
+
+  // 2. Nodes and version nodes.
+  for (const n of data.nodes) {
+    const moves = answerMoves.get(String(n.service));
+    if (!moves) continue;
+    if (rewriteNode('workflownodes', n._id, '', n, moves, `workflownodes ${String(n._id)}`) > 0) {
+      counts.nodes += 1;
+      const job = jobOfNode.get(String(n._id));
+      if (job) jobIds.add(job);
+    }
+  }
+  for (const version of data.versions) {
+    (version.workflows ?? []).forEach((wf: any, w: number) =>
+      (wf?.nodes ?? []).forEach((vn: any, i: number) => {
+        const moves = answerMoves.get(String(vn?.serviceId));
+        if (!moves) return;
+        const prefix = `workflows.${w}.nodes.${i}.`;
+        if (rewriteNode('job_versions', version._id, prefix, vn, moves, `job_versions ${String(version._id)} workflows.${w}.nodes.${i}`) > 0) {
+          counts.versionNodes += 1;
+          jobIds.add(String(version.jobId));
+        }
+      })
+    );
+  }
+
+  // 3. Operations' own parameters: overrides and their conditions.
+  for (const service of data.services) {
+    const moved = ownMoves.get(String(service._id)) ?? new Map<string, string>();
+    (Array.isArray(service.parameters) ? service.parameters : []).forEach((p: any, j: number) => {
+      if (typeof p?.id === 'string' && moved.has(p.id)) push('damplabservices', service._id, `parameters.${j}.id`, p.id, moved.get(p.id));
+      for (const { comparison, path } of comparisonsAt(p?.showIf, `parameters.${j}.showIf`)) {
+        const qualifier = qualifierOf(comparison);
+        const next = qualifier !== undefined ? renamedIn(qualifier, comparison.parameterId) : moved.get(comparison.parameterId);
+        if (next === undefined) continue;
+        push('damplabservices', service._id, `${path}.parameterId`, comparison.parameterId, next);
+        counts.conditions += 1;
+      }
+    });
+  }
+
+  // 4. Sets, last: conditions, then the renamed parameters themselves.
+  for (const set of data.parameterSets) {
+    const setId = String(set._id);
+    const parameters: any[] = Array.isArray(set.parameters) ? set.parameters : [];
+    parameters.forEach((p, j) => {
+      for (const { comparison, path } of comparisonsAt(p?.showIf, `parameters.${j}.showIf`)) {
+        const next = renamedIn(qualifierOf(comparison) ?? setId, comparison.parameterId);
+        if (next === undefined) continue;
+        push('parametersets', set._id, `${path}.parameterId`, comparison.parameterId, next);
+        counts.conditions += 1;
+      }
+    });
+    parameters.forEach((p, j) => {
+      const next = typeof p?.id === 'string' ? renamedIn(setId, p.id) : undefined;
+      if (next !== undefined) push('parametersets', set._id, `parameters.${j}.id`, p.id, next);
+    });
+  }
+
+  return {
+    renames,
+    overrides,
+    changes: order.flatMap((collection) => changes[collection]),
+    operations,
+    counts,
+    jobIds: [...jobIds].sort(),
+    screeningRunsNotRestamped: [],
+    legacyNodes
+  };
 }
