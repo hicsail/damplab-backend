@@ -147,45 +147,50 @@ export class NotionBugWriterService {
   }
 
   /**
-   * Copies uploads into the row's Files. Each file on its own (F46): one that fails stays out and its key is
-   * recorded on the report as pending; the rest still reach the row. A PATCH replaces the list, so the first
-   * push runs only while Files is empty (D7); `append` (staff Retry of pending files) keeps what the row holds.
+   * Copies uploads into the row's Files, always after what the row holds (a PATCH replaces the list, so the
+   * held entries are passed back, which Notion keeps). Each file on its own (F46): one that fails stays out
+   * and its key is recorded on the report as pending; the rest still reach the row. Every path that ends
+   * without copying a file (no row, Notion unreachable, over the limit, a refused upload) records it as
+   * pending. Returns the keys that are still pending after this attempt.
    */
-  async pushFiles(reportId: string, attachments: BugAttachment[], opts: { append?: boolean } = {}): Promise<void> {
-    if (!attachments.length) return;
+  async pushFiles(reportId: string, attachments: BugAttachment[]): Promise<string[]> {
+    if (!attachments.length) return [];
     const failed: string[] = [];
     try {
       const report = await this.reports.findById(reportId);
-      if (!report?.notionPageId) return;
-      const page = await this.client.getPage(report.notionPageId);
-      const held: any[] = page?.properties?.[P.files]?.files ?? [];
-      if (held.length && !opts.append) {
-        this.logger.warn(`Row ${report.notionPageId} already holds files; not overwriting them.`);
-        return;
-      }
-      const limit = await this.bugs.maxUploadBytes();
-      const files: any[] = [];
-      const copied: string[] = [];
-      for (const a of attachments) {
-        if (a.size > limit) continue;
-        try {
-          const obj = await this.attachments.getObject(a.key);
-          const name = (a.filename || fileNameFromKey(a.key)).slice(0, NOTION_FILE_NAME_MAX);
-          const uploadId = await this.client.uploadFile(name, a.contentType || obj.contentType, obj.bytes);
-          files.push({ type: 'file_upload', file_upload: { id: uploadId }, name });
-          copied.push(a.key);
-        } catch (err: any) {
-          failed.push(a.key);
-          this.logger.warn(`Could not copy ${a.filename || a.key} of bug report ${reportId} into Notion: ${err?.message}`);
+      if (!report?.notionPageId) {
+        failed.push(...attachments.map((a) => a.key));
+      } else {
+        const page = await this.client.getPage(report.notionPageId);
+        const held: any[] = page?.properties?.[P.files]?.files ?? [];
+        const limit = await this.bugs.maxUploadBytes();
+        const files: any[] = [];
+        const copied: string[] = [];
+        for (const a of attachments) {
+          if (a.size > limit) {
+            failed.push(a.key);
+            this.logger.warn(`${a.filename || a.key} of bug report ${reportId} is over the ${limit} byte upload limit; left pending.`);
+            continue;
+          }
+          try {
+            const obj = await this.attachments.getObject(a.key);
+            const name = (a.filename || fileNameFromKey(a.key)).slice(0, NOTION_FILE_NAME_MAX);
+            const uploadId = await this.client.uploadFile(name, a.contentType || obj.contentType, obj.bytes);
+            files.push({ type: 'file_upload', file_upload: { id: uploadId }, name });
+            copied.push(a.key);
+          } catch (err: any) {
+            failed.push(a.key);
+            this.logger.warn(`Could not copy ${a.filename || a.key} of bug report ${reportId} into Notion: ${err?.message}`);
+          }
         }
-      }
-      if (files.length) {
-        try {
-          await this.client.updatePage(report.notionPageId, { properties: { [P.files]: { files: [...(opts.append ? held : []), ...files] } } });
-          await this.reports.clearNotionFilesPending(reportId, copied).catch(() => undefined);
-        } catch (err: any) {
-          failed.push(...copied);
-          this.logger.warn(`Could not attach the copied files of bug report ${reportId} to its Notion row: ${err?.message}`);
+        if (files.length) {
+          try {
+            await this.client.updatePage(report.notionPageId, { properties: { [P.files]: { files: [...held, ...files] } } });
+            await this.reports.clearNotionFilesPending(reportId, copied).catch(() => undefined);
+          } catch (err: any) {
+            failed.push(...copied);
+            this.logger.warn(`Could not attach the copied files of bug report ${reportId} to its Notion row: ${err?.message}`);
+          }
         }
       }
     } catch (err: any) {
@@ -193,6 +198,7 @@ export class NotionBugWriterService {
       failed.push(...attachments.map((a) => a.key).filter((k) => !failed.includes(k)));
     }
     if (failed.length) await this.reports.addNotionFilesPending(reportId, failed).catch(() => undefined);
+    return failed;
   }
 
   async retry(reportId: string): Promise<BugItem> {
@@ -202,11 +208,12 @@ export class NotionBugWriterService {
     if (first.notionPageId && pending.length) {
       // F46: the row exists and some files never reached it. Re-push only those; never create a second row.
       if (!this.settings.configured) throw new ServiceUnavailableException('The bug tracker is not connected to Notion.');
-      await this.pushFiles(
-        reportId,
-        (first.attachments ?? []).filter((a) => pending.includes(a.key)),
-        { append: true }
-      );
+      const toRetry = (first.attachments ?? []).filter((a) => pending.includes(a.key));
+      const still = await this.pushFiles(reportId, toRetry);
+      if (still.length) {
+        const names = still.map((k) => toRetry.find((a) => a.key === k)?.filename || fileNameFromKey(k));
+        throw new ServiceUnavailableException(`${still.length} ${still.length === 1 ? 'file' : 'files'} still could not be copied to Notion: ${names.join(', ')}.`);
+      }
       return this.itemFor(first, first.notionPageId);
     }
     if (first.notionPageId) throw new BadRequestException('This report is already in Notion.');

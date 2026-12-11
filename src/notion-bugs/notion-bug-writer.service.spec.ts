@@ -225,13 +225,47 @@ describe('attachments (D7)', () => {
     );
   });
 
-  it('refuses a key from another report, and never overwrites Files already in Notion', async () => {
+  it('refuses a key from another report', async () => {
     const { writer } = harness();
     await expect(writer.addAttachments('r1', [{ filename: 'a.png', key: 'bugs/r2/attachments/uuid-a.png', contentType: 'image/png', size: 2 }], reporter)).rejects.toBeInstanceOf(ForbiddenException);
-    const h = harness({ existingFiles: [{ name: 'x.png', type: 'file', file: { url: 'u' } }] });
+  });
+
+  it('reaches a row that already holds files and keeps them: a later batch is attached after the held ones (F52)', async () => {
+    const held = { name: 'x.png', type: 'file', file: { url: 'u' } };
+    const h = harness({ existingFiles: [held] });
     h.report.notionPageId = 'page-1';
-    await h.writer.addAttachments('r1', [{ filename: 'a.png', key: 'bugs/r1/attachments/uuid-a.png', contentType: 'image/png', size: 2 }], reporter);
-    expect(h.client.updatePage).not.toHaveBeenCalled();
+    await h.writer.addAttachments('r1', [two[0]], reporter);
+    expect(h.client.updatePage).toHaveBeenCalledWith('page-1', { properties: { Files: { files: [held, { type: 'file_upload', file_upload: { id: 'fu-a.png' }, name: 'a.png' }] } } });
+    expect(h.reports.addNotionFilesPending).not.toHaveBeenCalled();
+  });
+
+  it('marks an over-limit file pending instead of skipping it silently (F52)', async () => {
+    const { writer, client, reports, report } = harness();
+    report.notionPageId = 'page-1';
+    // intake validates against the limit it read; pushFiles meets a larger file when that limit was a fallback
+    await expect(writer.pushFiles('r1', [{ ...two[0], size: 6 * 1024 * 1024 }, two[1]] as any)).resolves.toEqual([two[0].key]);
+    expect(client.updatePage).toHaveBeenCalledWith('page-1', { properties: { Files: { files: [{ type: 'file_upload', file_upload: { id: 'fu-b.png' }, name: 'b.png' }] } } });
+    expect(reports.addNotionFilesPending).toHaveBeenCalledWith('r1', [two[0].key]);
+  });
+
+  it('marks the whole batch pending when getPage fails (F52)', async () => {
+    const { writer, client, reports, report } = harness();
+    report.notionPageId = 'page-1';
+    client.getPage.mockRejectedValueOnce(new Error('down'));
+    await writer.addAttachments('r1', two, reporter);
+    expect(reports.addNotionFilesPending).toHaveBeenCalledWith(
+      'r1',
+      two.map((a) => a.key)
+    );
+  });
+
+  it('marks the batch pending when the report has no Notion row yet (F52)', async () => {
+    const { writer, reports } = harness();
+    await writer.addAttachments('r1', two, reporter);
+    expect(reports.addNotionFilesPending).toHaveBeenCalledWith(
+      'r1',
+      two.map((a) => a.key)
+    );
   });
 });
 
@@ -297,12 +331,23 @@ describe('retryBugToNotion', () => {
     expect(reports.clearNotionFilesPending).toHaveBeenCalledWith('r1', [pendingKey]);
     expect(item.id).toBe('page-1');
   });
-  it('leaves a file pending when its retry fails again (F46)', async () => {
+  it('leaves a file pending when its retry fails again, and tells staff which file (F46, F53)', async () => {
     const { writer, client, reports } = harness(linked([pendingKey]));
     client.uploadFile.mockRejectedValue(new Error('still refused'));
-    await writer.retry('r1');
+    await expect(writer.retry('r1')).rejects.toThrow('1 file still could not be copied to Notion: a.png.');
+    await expect(writer.retry('r1')).rejects.toBeInstanceOf(ServiceUnavailableException);
     expect(client.updatePage).not.toHaveBeenCalled();
     expect(reports.clearNotionFilesPending).not.toHaveBeenCalled();
+  });
+  it('names every file still pending, including an over-limit one (F53)', async () => {
+    const h = harness(linked([pendingKey, 'bugs/r1/attachments/uuid-b.png']));
+    h.report.attachments[1].size = 6 * 1024 * 1024;
+    h.client.uploadFile.mockRejectedValue(new Error('refused'));
+    await expect(h.writer.retry('r1')).rejects.toThrow('2 files still could not be copied to Notion: a.png, b.png.');
+  });
+  it('resolves when nothing remains pending (F53)', async () => {
+    const { writer } = harness(linked([pendingKey]));
+    await expect(writer.retry('r1')).resolves.toMatchObject({ id: 'page-1' });
   });
   it('still refuses a linked report with nothing pending (F46)', async () => {
     const { writer, client } = harness(linked([]));

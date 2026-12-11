@@ -45,7 +45,7 @@ export class NotionBugsResolver {
     return this.bugs.status(probeWrites);
   }
 
-  @Query(() => [BugReport], { description: 'Staff: reports saved in Canvas that never reached Notion.' })
+  @Query(() => [BugReport], { description: 'Staff: reports saved in Canvas that never reached Notion, or whose files were not all copied to it.' })
   @RequirePermission(Permission.BugBacklogView)
   bugReportsPendingNotion(): Promise<BugReport[]> {
     return this.bugs.pendingNotion();
@@ -77,7 +77,7 @@ export class NotionBugsResolver {
     return this.writer.addAttachments(bugId, attachments, user);
   }
 
-  @Mutation(() => BugItem, { description: 'Staff: create the Notion row for a report that never reached Notion.' })
+  @Mutation(() => BugItem, { description: 'Staff: create the Notion row for a report that never reached Notion, or copy its files that were not.' })
   @RequirePermission(Permission.BugBacklogView)
   retryBugToNotion(@Args('bugReportId', { type: () => ID }) bugReportId: string): Promise<BugItem> {
     return this.writer.retry(bugReportId);
