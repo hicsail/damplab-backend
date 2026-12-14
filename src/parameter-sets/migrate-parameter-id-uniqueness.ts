@@ -33,7 +33,7 @@
  * Run the migration in a quiet window: no catalog edits and no job saves while
  * it runs, because nodes move before their set is renamed.
  */
-import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import mongoose from 'mongoose';
 import { parseScriptFlags } from '../script-flags';
@@ -68,6 +68,19 @@ export function parseMigrationFlags(args: readonly string[]): { dryRun: boolean;
 const OLD_KEY_PREFIX = 'formData.';
 const SNAPSHOT_ID = /^parameterSnapshot\.(\d+)\.id$/;
 
+function formDataKey(path: string): string {
+  if (!path.startsWith(OLD_KEY_PREFIX)) throw new Error(`Cannot rename a key outside formData: ${path}`);
+  return path.slice(OLD_KEY_PREFIX.length);
+}
+
+/** Guard for an object-shaped key move: `from` is present and `to` is absent. A dotted query path would read an id containing "." as nested, so both keys are read with `$getField` and a `$literal` name (Mongo 5.0+). */
+function keyMoveGuard(from: string, to: string): Record<string, unknown> {
+  const missing = (path: string, isMissing: boolean): Record<string, unknown> => ({
+    [isMissing ? '$eq' : '$ne']: [{ $type: { $getField: { field: { $literal: formDataKey(path) }, input: '$formData' } } }, 'missing']
+  });
+  return { $expr: { $and: [missing(from, false), missing(to, true)] } };
+}
+
 /**
  * A pipeline update that renames object keys under `formData` in place. Mongo's `$rename` appends the key
  * to the end of the object; this keeps every key where it was and never reads a value into JS, so BSON
@@ -75,10 +88,7 @@ const SNAPSHOT_ID = /^parameterSnapshot\.(\d+)\.id$/;
  * `parameterSnapshot` entry is replaced here too, with `$mergeObjects`, which keeps the entry's field order.
  */
 function keyRenamePipeline(renames: ReadonlyArray<{ from: string; to: string }>, snapshotIds: ReadonlyArray<{ path: string; value: unknown }>): Record<string, unknown>[] {
-  const key = (path: string): string => {
-    if (!path.startsWith(OLD_KEY_PREFIX)) throw new Error(`Cannot rename a key outside formData: ${path}`);
-    return path.slice(OLD_KEY_PREFIX.length);
-  };
+  const key = formDataKey;
   const set: Record<string, unknown> = {
     formData: {
       $arrayToObject: {
@@ -178,10 +188,7 @@ export async function applyPlan(db: mongoose.mongo.Db, plan: MigrationPlan, logP
     for (const change of group.changes) record({ kind: 'change', ...change });
     const filter: Record<string, unknown> = { _id: group.documentId };
     for (const c of group.changes) filter[c.path] = c.oldValue;
-    for (const r of group.renames) {
-      filter[r.from] = { $exists: true };
-      filter[r.to] = { $exists: false };
-    }
+    if (group.renames.length > 0) filter.$and = group.renames.map((r) => keyMoveGuard(r.from, r.to));
     // An object-shaped answer's keys move by pipeline (order and types kept); an array-shaped document takes concrete-path `$set`s.
     const update =
       group.renames.length > 0
@@ -237,7 +244,7 @@ export async function reverseLog(db: mongoose.mongo.Db, logPath: string, opts: {
   for (const entry of undoOrder) {
     const collection = db.collection(entry.collection);
     const isRename = entry.kind === 'rename';
-    const filter = isRename ? { _id: entry.documentId, [entry.to]: { $exists: true }, [entry.from]: { $exists: false } } : { _id: entry.documentId, [entry.path]: entry.newValue };
+    const filter = isRename ? { _id: entry.documentId, ...keyMoveGuard(entry.to, entry.from) } : { _id: entry.documentId, [entry.path]: entry.newValue };
     const undo = isRename ? keyRenamePipeline([{ from: entry.to, to: entry.from }], []) : { $set: { [entry.path]: entry.oldValue } };
     const matched = opts.dryRun ? (await collection.countDocuments(filter as any)) > 0 : (await collection.updateOne(filter as any, undo as any)).matchedCount > 0;
     if (matched) restored += 1;
@@ -267,6 +274,7 @@ export async function runMigration(
     log('Nothing was written: fix the above, then run again.');
     return { plan, refused: true };
   }
+  mkdirSync(opts.logDir, { recursive: true });
   const logPath = join(opts.logDir, `parameter-id-uniqueness-${new Date().toISOString().replace(/[:.]/g, '-')}.ndjson`);
   log(`Change log: ${logPath}. --reverse needs this file: keep it where it outlives the run (see --log-dir). Each line is also printed below, prefixed CHANGELOG.`);
   const result = await applyPlan(db, plan, logPath, { echo: (l) => log(`CHANGELOG ${l}`) });

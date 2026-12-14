@@ -207,4 +207,78 @@ describe('migrate:parameter-id-uniqueness against a real Mongo', () => {
       expect(skipped.map((s) => s.path)).toContain('formData.moclo_ladder__otherText');
     });
   });
+
+  describe('answer keys containing a "." (F22) and a log folder that does not exist (F23)', () => {
+    const logDirIn = (): string => mkdtempSync(join(tmpdir(), 'pidu-'));
+    // Gel is the keeper (three answers); the second set holds one object-shaped answer with the shared key in the middle.
+    const seed = async (sharedId: string, setName: string, paramName: string): Promise<{ node: mongoose.mongo.ObjectId }> => {
+      const a = new ObjectId();
+      const b = new ObjectId();
+      const opA = new ObjectId();
+      const opB = new ObjectId();
+      const node = new ObjectId();
+      await db.dropDatabase();
+      await db.collection('parametersets').insertMany([
+        { _id: a, name: 'Gel', parameters: [{ id: sharedId, name: paramName, type: 'string' }] },
+        { _id: b, name: setName, parameters: [{ id: sharedId, name: paramName, type: 'string' }] }
+      ]);
+      await db.collection('damplabservices').insertMany([
+        { _id: opA, name: 'Op A', parameterSetIds: [a], parameters: [] },
+        { _id: opB, name: 'Op B', parameterSetIds: [b], parameters: [] }
+      ]);
+      await db.collection('workflownodes').insertMany([
+        ...[1, 2, 3].map((i) => ({ _id: new ObjectId(), id: `a${i}`, service: opA, formData: [{ id: sharedId, value: `v${i}` }] })),
+        {
+          _id: node,
+          id: 'b1',
+          service: opB,
+          formData: { [sharedId]: 'oth', volume: new Double(5), [`${sharedId}__otherText`]: 'free' },
+          parameterSnapshot: [{ name: paramName, id: sharedId, displayValue: 'oth' }]
+        }
+      ]);
+      return { node };
+    };
+
+    it('an old id with "." moves its key in place, and --reverse restores byte-for-byte', async () => {
+      const { node } = await seed('conc._(ng/ul)', 'MoClo', 'Conc. (ng/uL)');
+      const before = await dump();
+      const { result, logPath } = await runMigration(db, { dryRun: false, logDir: logDirIn(), log: quiet });
+      expect(result!.skipped).toEqual([]);
+      const moved = await db.collection('workflownodes').findOne({ _id: node }, { promoteValues: false });
+      expect(Object.keys(moved!.formData)).toEqual(['moclo_conc._(ng/ul)', 'volume', 'moclo_conc._(ng/ul)__otherText']);
+      expect(moved!.formData.volume).toBeInstanceOf(Double);
+      const { skipped } = await reverseLog(db, logPath!, { log: quiet });
+      expect(skipped).toEqual([]);
+      expect(await dump()).toBe(before);
+    });
+
+    it('a new id with "." is reversed too', async () => {
+      const { node } = await seed('volume_(ml)', 'Pooling v1.2', 'Volume (mL)');
+      const before = await dump();
+      const { result, logPath } = await runMigration(db, { dryRun: false, logDir: logDirIn(), log: quiet });
+      expect(result!.skipped).toEqual([]);
+      const moved = await db.collection('workflownodes').findOne({ _id: node }, { promoteValues: false });
+      expect(Object.keys(moved!.formData)).toEqual(['pooling_v1.2_volume_(ml)', 'volume', 'pooling_v1.2_volume_(ml)__otherText']);
+      const { skipped } = await reverseLog(db, logPath!, { log: quiet });
+      expect(skipped).toEqual([]);
+      expect(await dump()).toBe(before);
+    });
+
+    it('--reverse still skips and lists a dotted key edited after apply', async () => {
+      const { node } = await seed('volume_(ml)', 'Pooling v1.2', 'Volume (mL)');
+      const { logPath } = await runMigration(db, { dryRun: false, logDir: logDirIn(), log: quiet });
+      // The user re-adds the old key, so the "from" side is no longer absent.
+      await db.collection('workflownodes').updateOne({ _id: node }, { $set: { formData: { 'pooling_v1.2_volume_(ml)': 'oth', 'volume_(ml)': 're-added' } } });
+      const { skipped } = await reverseLog(db, logPath!, { log: quiet });
+      expect(skipped.map((s) => s.path)).toContain('formData.pooling_v1.2_volume_(ml)');
+    });
+
+    it('--log-dir that does not exist is created and holds the log', async () => {
+      await seed('volume_(ml)', 'MoClo', 'Volume (mL)');
+      const dir = join(logDirIn(), 'not', 'yet');
+      const { logPath } = await runMigration(db, { dryRun: false, logDir: dir, log: quiet });
+      expect(readdirSync(dir)).toEqual([expect.stringMatching(/^parameter-id-uniqueness-.*\.ndjson$/)]);
+      expect(logPath!.startsWith(dir)).toBe(true);
+    });
+  });
 });
