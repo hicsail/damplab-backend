@@ -29,7 +29,8 @@
     "migrate:job-contract-flow": "node --env-file=.env dist/job/migrate-job-contract-flow.js",
     "migrate:inventory-types": "node --env-file=.env dist/inventory/migrate-inventory-types.js",
     "backfill:sow-client-email": "node --env-file=.env dist/sow/backfill-sow-client-email.js",
-    "backfill:parameter-snapshots": "node --env-file=.env dist/workflow/backfill-parameter-snapshots.js"
+    "backfill:parameter-snapshots": "node --env-file=.env dist/workflow/backfill-parameter-snapshots.js",
+    "migrate:parameter-id-uniqueness": "node --env-file=.env dist/parameter-sets/migrate-parameter-id-uniqueness.js"
   },
   "dependencies": {
     "@apollo/server": "^5.2.0",

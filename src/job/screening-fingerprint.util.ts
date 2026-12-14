@@ -1,6 +1,7 @@
 import { createHash } from 'crypto';
 import { Job } from './job.model';
-import { screeningStringsFromValue } from './job-screening.util';
+import { isScreenedParameter, screeningStringsFromValue } from './job-screening.util';
+import { getMultiValueParamIds, normalizeFormDataToArray } from '../workflow/utils/form-data.util';
 import { fileRecord, flattenValues, isTableType, sampleSheetKeyOf } from '../workflow/utils/sample-sheet.util';
 
 export interface ScreeningCustomerDetails {
@@ -41,6 +42,25 @@ export function flaggedAnswerValue(paramType: string, value: unknown): unknown[]
       .map((v) => ({ key: sampleSheetKeyOf(v) ?? null, filename: fileRecord(v)?.filename ?? null }));
   }
   return [];
+}
+
+/** One flagged parameter's stored answer as the fingerprint takes it; null when it has no value. */
+export function flaggedAnswerOf(nodeId: string, param: { id: string; type: string; screeningFields?: unknown }, value: unknown): FlaggedAnswer | null {
+  const values = flaggedAnswerValue(param.type, value);
+  if (values.length === 0) return null;
+  return { nodeId, paramId: param.id, values, screeningFields: isTableType(param.type) ? normalizeScreeningFields(param.screeningFields) : [] };
+}
+
+/** Every flagged answer on one node, from its effective parameters and stored formData: what JobScreeningService reads per node. */
+export function nodeFlaggedAnswers(nodeId: string, parameters: unknown[], formData: unknown): FlaggedAnswer[] {
+  const entries = normalizeFormDataToArray(formData, getMultiValueParamIds(parameters));
+  const out: FlaggedAnswer[] = [];
+  for (const param of parameters) {
+    if (!isScreenedParameter(param)) continue;
+    const answer = flaggedAnswerOf(nodeId, param, entries.find((entry) => entry.id === param.id)?.value);
+    if (answer) out.push(answer);
+  }
+  return out;
 }
 
 /** Trimmed, de-duplicated and sorted, so reordering the same columns is not a change. */

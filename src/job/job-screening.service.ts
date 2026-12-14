@@ -48,8 +48,7 @@ import {
   computeAnswersFingerprint,
   computeScreeningFingerprint,
   FlaggedAnswer,
-  flaggedAnswerValue,
-  normalizeScreeningFields,
+  flaggedAnswerOf,
   runFingerprintMatches,
   SCREENING_FINGERPRINT_VERSION,
   ScreeningFingerprints,
@@ -254,8 +253,8 @@ export class JobScreeningService {
   private async flaggedAnswers(job: Job): Promise<FlaggedAnswer[]> {
     const answers: FlaggedAnswer[] = [];
     for await (const { nodeId, param, value } of this.flaggedParameters(job)) {
-      const values = flaggedAnswerValue(param.type, value);
-      if (values.length > 0) answers.push({ nodeId, paramId: param.id, values, screeningFields: isTableType(param.type) ? normalizeScreeningFields(param.screeningFields) : [] });
+      const answer = flaggedAnswerOf(nodeId, param, value);
+      if (answer) answers.push(answer);
     }
     return answers;
   }
