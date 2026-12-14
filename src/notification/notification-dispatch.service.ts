@@ -4,7 +4,7 @@ import { NOTIFICATION_LOG_TAG, notificationLogOnly } from './notification-log';
 import { NotificationService } from './notification.service';
 import { NotificationEmailService } from './notification-email.service';
 import { NotificationEntity } from './notification.model';
-import { EVENT_RECIPIENT_MAP, RecipientRole, notificationLink } from './notification.constants';
+import { EVENT_RECIPIENT_MAP, RecipientRole, isMuted, notificationLink } from './notification.constants';
 import { JobService } from '../job/job.service';
 import { jobMemberEmails, jobPrimaryEmail } from '../job/job-membership';
 import { normalizeClientEmail } from '../job/client-email';
@@ -99,7 +99,7 @@ export class NotificationDispatchService {
             const prefs = await this.notificationService.getPreferences(recipient.sub);
 
             // In-app notification.
-            const inAppDisabled = prefs.inAppDisabledEventTypes.includes(input.eventType);
+            const inAppDisabled = isMuted(prefs.inAppDisabledEventTypes, input.eventType);
             if (inAppDisabled) this.trace(`${input.eventType}: in-app skipped for ${recipient.email ?? recipient.sub} — turned off in their preferences`);
             let notificationDoc: (NotificationEntity & { _id?: any }) | null = null;
             if (!inAppDisabled) {
@@ -133,7 +133,7 @@ export class NotificationDispatchService {
             // Email (only for email-worthy events and if recipient has an email).
             if (config.emailWorthy && !recipient.email) this.trace(`${input.eventType}: no email for ${recipient.sub} — no address known`);
             if (config.emailWorthy && recipient.email) {
-              const emailDisabled = prefs.emailDisabledEventTypes.includes(input.eventType);
+              const emailDisabled = isMuted(prefs.emailDisabledEventTypes, input.eventType);
               if (emailDisabled) this.trace(`${input.eventType}: email skipped for ${recipient.email} — turned off in their preferences`);
               if (!emailDisabled) {
                 this.emailService.send({

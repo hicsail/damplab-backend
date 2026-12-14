@@ -43,13 +43,17 @@ export class BugReportAttachmentsService {
     });
   }
 
-  async createPresignedUpload(request: BugPresignedUploadRequest): Promise<BugPresignedUploadResponse> {
+  createPresignedUpload(request: BugPresignedUploadRequest): Promise<BugPresignedUploadResponse> {
+    return this.createPresignedUploadAt(`bugs/${request.bugId}/attachments/`, request);
+  }
+
+  async createPresignedUploadAt(keyPrefix: string, request: { filename: string; contentType: string; size: number }): Promise<BugPresignedUploadResponse> {
     try {
       if (!this.s3 || !this.bucket) {
         throw new InternalServerErrorException('Attachment storage is not configured on the server.');
       }
       const safeFilename = request.filename.replace(/[^a-zA-Z0-9._-]/g, '_');
-      const key = `bugs/${request.bugId}/attachments/${uuidv4()}-${safeFilename}`;
+      const key = `${keyPrefix}${uuidv4()}-${safeFilename}`;
 
       const command = new PutObjectCommand({
         Bucket: this.bucket,
@@ -72,6 +76,14 @@ export class BugReportAttachmentsService {
       console.error('Failed to create S3 presigned URL for bug attachment', err);
       throw new InternalServerErrorException('Could not prepare upload URL for bug attachment');
     }
+  }
+
+  /** The stored bytes, for copying an upload into Notion. */
+  async getObject(key: string): Promise<{ bytes: Uint8Array; contentType: string }> {
+    if (!this.s3 || !this.bucket) throw new InternalServerErrorException('Attachment storage is not configured on the server.');
+    const res = await this.s3.send(new GetObjectCommand({ Bucket: this.bucket, Key: key }));
+    const bytes = await (res.Body as any).transformToByteArray();
+    return { bytes, contentType: res.ContentType || 'application/octet-stream' };
   }
 
   async createPresignedDownload(key: string, contentType?: string): Promise<string | null> {

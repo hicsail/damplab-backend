@@ -12,7 +12,7 @@ import type { Sequence } from './models/securedna-graphql.model';
  * Talks to a SecureDNA synthclient over HTTP and stores what it says.
  *
  * `fetch`, not a client library: every other outbound integration here
- * (Keycloak, ClickUp, protocols, notification email) is plain fetch, and this
+ * (Keycloak, Notion, protocols, notification email) is plain fetch, and this
  * one call does not need more.
  *
  * Unreachable is not the same as denied. Anything that stops us getting an
