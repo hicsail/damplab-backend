@@ -1,30 +1,6 @@
 import { Field, ID, InputType, ObjectType } from '@nestjs/graphql';
 import { BugAttachment, BugSeverity } from './bug-report.model';
 
-@InputType({ description: 'Input for creating a new bug report' })
-export class CreateBugReportInput {
-  @Field({ description: 'Free-form description of the bug as reported by the user' })
-  description: string;
-
-  @Field(() => BugSeverity, { description: 'Reported severity', nullable: true })
-  severity?: BugSeverity;
-
-  @Field({ description: 'Page or feature the bug is on', nullable: true })
-  area?: string;
-
-  @Field({ description: 'Numbered steps to reproduce', nullable: true })
-  stepsToReproduce?: string;
-
-  @Field({ description: 'What the reporter expected', nullable: true })
-  expected?: string;
-
-  @Field({ description: 'What actually happened', nullable: true })
-  actual?: string;
-
-  @Field({ description: 'Optional session/campaign tag (e.g. "testathon")', nullable: true })
-  tag?: string;
-}
-
 @InputType({ description: 'Filter options when querying bug reports' })
 export class BugReportsFilterInput {
   @Field({ description: 'Full-text search against bug description', nullable: true })

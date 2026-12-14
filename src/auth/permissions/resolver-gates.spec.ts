@@ -4,6 +4,8 @@ import { PERMISSIONS_KEY } from './permissions.decorator';
 import { Permission } from './permission.enum';
 import { permissionsForRoles } from './role-permissions';
 import { Role } from '../roles/roles.enum';
+import { NotionBugsResolver } from '../../notion-bugs/notion-bugs.resolver';
+import { BugReportResolver } from '../../bug-report/bug-report.resolver';
 
 import { StationResolver } from '../../station/station.resolver';
 import { ProtocolMapResolver } from '../../protocol-map/protocol-map.resolver';
@@ -278,7 +280,25 @@ const GATES: Row[] = [
   [CustomerManagementResolver, 'setUserKeycloakCustomerCategory', Permission.CustomersManage],
   [CustomerManagementResolver, 'setUserKeycloakAccessTier', Permission.CustomersManage],
   [CustomerProfileResolver, 'updateCustomerProfile', Permission.CustomersManage],
-  [PermissionsResolver, 'rolePreviews', Permission.CustomersManage]
+  [PermissionsResolver, 'rolePreviews', Permission.CustomersManage],
+  // Bug tracker (Notion). The reads are baseline and scoped inside NotionBugsService
+  // (own rows in own env, or everything with bugbacklog:view) — the jobsForViewer shape.
+  [NotionBugsResolver, 'bugItems', Permission.BugsReport],
+  [NotionBugsResolver, 'bugItem', Permission.BugsReport],
+  [NotionBugsResolver, 'bugFormOptions', Permission.BugsReport],
+  [NotionBugsResolver, 'bugTrackerStatus', Permission.BugBacklogView],
+  [NotionBugsResolver, 'bugReportsPendingNotion', Permission.BugBacklogView],
+  [NotionBugsResolver, 'reportBug', Permission.BugsReport],
+  // Reporter-only inside NotionBugWriterService (D7).
+  [NotionBugsResolver, 'createBugAttachmentUploadUrls', Permission.BugsReport],
+  [NotionBugsResolver, 'addBugAttachments', Permission.BugsReport],
+  // Comments: may see the row (R4) and the row is in this env (R6), checked inside.
+  [NotionBugsResolver, 'createBugCommentUploadUrls', Permission.BugsReport],
+  [NotionBugsResolver, 'addBugComment', Permission.BugsReport],
+  [NotionBugsResolver, 'retryBugToNotion', Permission.BugBacklogView],
+  // The raw Mongo reports carry every reporter's email; staff only now.
+  [BugReportResolver, 'bugReports', Permission.BugBacklogView],
+  [BugReportResolver, 'bugReportById', Permission.BugBacklogView]
 ];
 
 describe('Phase 2b widening — the gate on each operation', () => {
@@ -415,16 +435,17 @@ describe('Phase 2b widening — who each gate lets through', () => {
     // client-facing catalog, which clients are supposed to reach. Everything else
     // here is above the floor.
     for (const [, , permission] of GATES) {
-      // The four baseline permissions in the table. Each gates a page everyone
+      // The five baseline permissions in the table. Each gates a page everyone
       // reaches, and each narrows *what comes back* inside its resolver rather than
       // at the gate: the catalog's pricing tiers, the jobs scope, announcement
-      // audiences, and unpublished guides. Everything else here is above the floor.
-      if ([Permission.CatalogView, Permission.JobsView, Permission.TrainingRead, Permission.AnnouncementsRead].includes(permission)) continue;
+      // audiences, unpublished guides, and the bug tracker's own-rows scope. Everything else here is above the floor.
+      if ([Permission.CatalogView, Permission.JobsView, Permission.TrainingRead, Permission.AnnouncementsRead, Permission.BugsReport].includes(permission)) continue;
       expect({ permission, client: reach(permission).includes('client') }).toEqual({ permission, client: false });
     }
     expect(reach(Permission.CatalogView)).toContain('client');
     expect(reach(Permission.JobsView)).toContain('client');
     expect(reach(Permission.TrainingRead)).toContain('client');
     expect(reach(Permission.AnnouncementsRead)).toContain('client');
+    expect(reach(Permission.BugsReport)).toContain('client');
   });
 });

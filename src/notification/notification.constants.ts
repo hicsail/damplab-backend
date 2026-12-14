@@ -15,6 +15,15 @@ export interface EventRecipientConfig {
   emailWorthy?: boolean;
 }
 
+/**
+ * Billing notices cannot be muted (A5). `updatePreferences` strips them from the stored lists and
+ * dispatch ignores a stored mute, which covers preferences saved before this rule.
+ */
+export const MANDATORY_EVENT_TYPES: ReadonlySet<string> = new Set(['INVOICE_ISSUED', 'INVOICE_VOIDED', 'PAYMENT_RECORDED']);
+
+/** Whether `disabled` mutes `eventType` for a recipient: never for a mandatory type. */
+export const isMuted = (disabled: readonly string[], eventType: string): boolean => !MANDATORY_EVENT_TYPES.has(eventType) && disabled.includes(eventType);
+
 export const EVENT_RECIPIENT_MAP: Record<string, EventRecipientConfig> = {
   JOB_SUBMITTED: {
     recipients: [RecipientRole.ALL_STAFF],
@@ -98,8 +107,8 @@ export const EVENT_RECIPIENT_MAP: Record<string, EventRecipientConfig> = {
     recipients: [RecipientRole.JOB_OWNER],
     emailWorthy: true
   },
-  // Bug tracking. Recipient is resolved from the BugReport, not via roles.
-  BUG_DEPLOYED_TO_STAGING: {
+  // Bug tracker. Recipient is the BugReport's reporter, resolved by BugResolvedNotifier, not by role.
+  BUG_RESOLVED: {
     recipients: [],
     emailWorthy: true
   }

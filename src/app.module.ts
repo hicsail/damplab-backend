@@ -24,6 +24,7 @@ import { AnnouncementModule } from './announcements/announcement.module';
 import { TrainingModule } from './training/training.module';
 import { TemplateModule } from './template/template.module';
 import { BugReportModule } from './bug-report/bug-report.module';
+import { NotionBugsModule } from './notion-bugs/notion-bugs.module';
 import { CustomerManagementModule } from './customer-management/customer-management.module';
 import { CustomerProfileModule } from './customer-profile/customer-profile.module';
 import { ActivityModule } from './activity/activity.module';
@@ -37,7 +38,6 @@ import { UsageBillingModule } from './usage-billing/usage-billing.module';
 import { ApiKeyModule } from './api-key/api-key.module';
 import { StationModule } from './station/station.module';
 import { ProtocolMapModule } from './protocol-map/protocol-map.module';
-import { ClickUpModule } from './clickup/clickup.module';
 import { NotificationModule } from './notification/notification.module';
 import { SecureDnaModule } from './securedna/securedna.module';
 import { AclidModule } from './aclid/aclid.module';
@@ -86,6 +86,7 @@ import { AclidModule } from './aclid/aclid.module';
     TrainingModule,
     TemplateModule,
     BugReportModule,
+    NotionBugsModule,
     CustomerManagementModule,
     CustomerProfileModule,
     ActivityModule,
@@ -99,7 +100,6 @@ import { AclidModule } from './aclid/aclid.module';
     ApiKeyModule,
     StationModule,
     ProtocolMapModule,
-    ClickUpModule,
     NotificationModule,
     SecureDnaModule,
     AclidModule
