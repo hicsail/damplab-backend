@@ -22,19 +22,14 @@ class FakeCollection {
       return JSON.stringify(getAt(doc, path)) === JSON.stringify(want);
     });
   }
-  async updateOne(filter: Record<string, unknown>, update: { $set?: Record<string, unknown>; $rename?: Record<string, string> }): Promise<{ matchedCount: number }> {
+  /** Implements `$set` only. Anything else (another operator, or a pipeline update) throws, so a test cannot pass by the fake ignoring it. */
+  async updateOne(filter: Record<string, unknown>, update: { $set?: Record<string, unknown> }): Promise<{ matchedCount: number }> {
+    if (Array.isArray(update)) throw new Error('FakeCollection.updateOne does not implement pipeline updates; cover this path in the integration spec');
+    const unsupported = Object.keys(update).filter((op) => op !== '$set');
+    if (unsupported.length > 0) throw new Error(`FakeCollection.updateOne does not implement ${unsupported.join(', ')}`);
     const doc = this.documents.find((d) => this.matches(d, filter));
     if (!doc) return { matchedCount: 0 };
     for (const [path, value] of Object.entries(update.$set ?? {})) setAt(doc, path, value);
-    for (const [from, to] of Object.entries(update.$rename ?? {})) {
-      const parent = from
-        .split('.')
-        .slice(0, -1)
-        .reduce((at: any, k) => at[k], doc);
-      const entries = Object.entries(parent).map(([k, v]) => [k === from.split('.').pop() ? to.split('.').pop()! : k, v] as const);
-      for (const k of Object.keys(parent)) delete parent[k];
-      for (const [k, v] of entries) parent[k] = v;
-    }
     return { matchedCount: 1 };
   }
   async countDocuments(filter: Record<string, unknown>): Promise<number> {
