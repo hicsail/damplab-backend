@@ -105,7 +105,7 @@ describe('migrate:parameter-id-uniqueness against a real Mongo', () => {
     const op = await db.collection('damplabservices').findOne({ _id: op2 });
     expect(op!.parameters[0].showIf.parameterId).toBe('moclo_ladder');
     expect(plan.changes.length).toBe(6);
-    // The object-shaped node's keys moved with $rename: same values, same BSON types.
+    // The object-shaped node's keys moved by the order-keeping pipeline update: same order, same values, same BSON types.
     const legacy = await db.collection('workflownodes').findOne({ _id: n4 }, { promoteValues: false });
     expect(Object.keys(legacy!.formData)).toEqual(['volume', 'moclo_ladder', 'moclo_ladder__otherText']);
     expect(legacy!.formData.volume).toBeInstanceOf(Double);

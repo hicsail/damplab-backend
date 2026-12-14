@@ -31,7 +31,8 @@ export interface FieldChange {
 
 /**
  * A key moved inside an object-shaped `formData` (the legacy answer shape),
- * written as a guarded `$rename` so the value keeps its stored BSON type.
+ * written as a guarded, order-keeping pipeline update (`keyRenamePipeline` in
+ * `migrate-parameter-id-uniqueness.ts`) so the key keeps its place and the value its stored BSON type.
  * `from` and `to` are full dotted paths, such as `formData.ladder`.
  */
 export interface FieldRename {
@@ -67,7 +68,7 @@ export interface MigrationPlan {
   overrides: OverrideRename[];
   /** In write order: workflownodes, job_versions, screening_runs, damplabservices, parametersets (a set's own rename last). */
   changes: FieldChange[];
-  /** Object-shaped answer keys moved with `$rename`; all in `workflownodes`, so they are written with that collection's changes. */
+  /** Object-shaped answer keys moved by the order-keeping pipeline update; all in `workflownodes`, so they are written with that collection's changes. */
   fieldRenames: FieldRename[];
   /** Operations that use a renamed set. */
   operations: Array<{ id: string; name: string }>;
@@ -77,7 +78,7 @@ export interface MigrationPlan {
   screeningRunsNotRestamped: string[];
   /** Screening runs of affected jobs with an empty or missing fingerprint: nothing to restamp, left as they are. */
   screeningRunsNoFingerprint: string[];
-  /** Job version nodes holding a moved id in the legacy object shape. `$rename` cannot cross their arrays, so apply refuses while any exist. */
+  /** Job version nodes holding a moved id in the legacy object shape. The key-move pipeline only reaches a top-level `formData`, not one inside their arrays, so apply refuses while any exist. */
   legacyVersionNodes: string[];
   /** Renamed sets that list the renamed id twice: renaming one copy leaves the id shared, so apply refuses while any exist. */
   duplicateIdsInSets: Array<{ setId: string; setName: string; id: string }>;
