@@ -1,7 +1,7 @@
 import { appendFileSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { applyPlan, formatReport, loadMigrationData, parseMigrationFlags, reverseLog, runMigration } from './migrate-parameter-id-uniqueness';
+import { applyNeedsLogDir, applyPlan, formatReport, loadMigrationData, parseMigrationFlags, reverseLog, runMigration } from './migrate-parameter-id-uniqueness';
 import { planParameterIdUniqueness } from './parameter-id-uniqueness.plan';
 
 const getAt = (doc: any, path: string): unknown => path.split('.').reduce((at: any, k) => (at == null ? undefined : at[k]), doc);
@@ -83,6 +83,17 @@ describe('parseMigrationFlags', () => {
     expect(() => parseMigrationFlags(['--log-dir'])).toThrow(/needs a directory/);
     expect(() => parseMigrationFlags(['--log-dir', '--dry'])).toThrow(/needs a directory/);
     expect(() => parseMigrationFlags(['--verify'])).toThrow(/Unknown flag/);
+  });
+});
+
+describe('applyNeedsLogDir', () => {
+  it('refuses an apply with no --log-dir, and only an apply', () => {
+    expect(applyNeedsLogDir({ dryRun: false })).toBe(
+      'Apply needs --log-dir <dir>: the change log is what --reverse reads, so put it in a folder that outlives this run (in a container, a mounted host folder). Nothing was written.'
+    );
+    expect(applyNeedsLogDir({ dryRun: false, logDir: '/logs' })).toBeNull();
+    expect(applyNeedsLogDir({ dryRun: true })).toBeNull();
+    expect(applyNeedsLogDir({ dryRun: false, reverse: 'x.ndjson' })).toBeNull();
   });
 });
 

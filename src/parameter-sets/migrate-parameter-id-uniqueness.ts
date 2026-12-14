@@ -6,7 +6,7 @@
  *
  *   npm run build
  *   npm run migrate:parameter-id-uniqueness -- --dry                       # report only; writes nothing
- *   npm run migrate:parameter-id-uniqueness [-- --log-dir <dir>]           # apply; writes a change log (default: the working directory)
+ *   npm run migrate:parameter-id-uniqueness -- --log-dir <dir>             # apply; writes a change log to <dir> (required)
  *   npm run migrate:parameter-id-uniqueness -- --reverse <log> [--dry]     # undo an apply from its log
  *
  * The change log is what --reverse reads, so it must outlive the run. The prod
@@ -17,8 +17,10 @@
  *   docker run --rm -v /home/ubuntu/parameter-id-logs:/logs … node dist/parameter-sets/migrate-parameter-id-uniqueness.js --log-dir /logs
  *   docker run --rm -v /home/ubuntu/parameter-id-logs:/logs … node dist/parameter-sets/migrate-parameter-id-uniqueness.js --reverse /logs/<file>
  *
- * Every log line is also echoed to stdout with a CHANGELOG prefix, a backup copy
- * in the command output.
+ * Every log line is also echoed to stdout with a CHANGELOG prefix. That is a copy
+ * in the command output, complete only when the command's output is kept in full
+ * (SSM's own output keeps the first 24,000 characters unless it goes to S3 or
+ * CloudWatch), so the file in --log-dir is the one to keep.
  *
  * Only id strings are written (an object-shaped answer's keys are renamed by a
  * server-side pipeline that keeps their order and types), each write guarded on
@@ -63,6 +65,12 @@ export function parseMigrationFlags(args: readonly string[]): { dryRun: boolean;
   take('--reverse', 'reverse', 'the path of a change log');
   take('--log-dir', 'logDir', 'a directory to write the change log in');
   return { ...parseScriptFlags(rest), ...own };
+}
+
+/** An apply must name where its change log goes, because the log is what --reverse reads. Returns the refusal message, or null when the flags are fine. */
+export function applyNeedsLogDir(flags: { dryRun: boolean; reverse?: string; logDir?: string }): string | null {
+  if (flags.dryRun || flags.reverse || flags.logDir) return null;
+  return 'Apply needs --log-dir <dir>: the change log is what --reverse reads, so put it in a folder that outlives this run (in a container, a mounted host folder). Nothing was written.';
 }
 
 const OLD_KEY_PREFIX = 'formData.';
@@ -288,7 +296,13 @@ export async function runMigration(
 }
 
 async function main(): Promise<void> {
-  const { dryRun, reverse, logDir } = parseMigrationFlags(process.argv.slice(2));
+  const flags = parseMigrationFlags(process.argv.slice(2));
+  const { dryRun, reverse, logDir } = flags;
+  const refusal = applyNeedsLogDir(flags);
+  if (refusal) {
+    console.error(refusal);
+    process.exit(1);
+  }
   const uri = process.env.MONGO_URI;
   if (!uri) {
     console.error('MONGO_URI is not set. Run with: npm run migrate:parameter-id-uniqueness');
