@@ -82,6 +82,11 @@ describe('parseMigrationFlags', () => {
     expect(parseMigrationFlags(['--reverse', 'x.ndjson'])).toEqual({ dryRun: false, reverse: 'x.ndjson' });
     expect(parseMigrationFlags(['--reverse', 'x.ndjson', '--dry'])).toEqual({ dryRun: true, reverse: 'x.ndjson' });
     expect(() => parseMigrationFlags(['--reverse'])).toThrow(/needs the path/);
+    expect(parseMigrationFlags(['--log-dir', '/logs'])).toEqual({ dryRun: false, logDir: '/logs' });
+    expect(parseMigrationFlags(['--dry', '--log-dir', '/logs'])).toEqual({ dryRun: true, logDir: '/logs' });
+    expect(parseMigrationFlags(['--log-dir', '/logs', '--reverse', 'x.ndjson'])).toEqual({ dryRun: false, logDir: '/logs', reverse: 'x.ndjson' });
+    expect(() => parseMigrationFlags(['--log-dir'])).toThrow(/needs a directory/);
+    expect(() => parseMigrationFlags(['--log-dir', '--dry'])).toThrow(/needs a directory/);
     expect(() => parseMigrationFlags(['--verify'])).toThrow(/Unknown flag/);
   });
 });
@@ -130,6 +135,18 @@ describe('migrate:parameter-id-uniqueness', () => {
       .split('\n')
       .map((l) => JSON.parse(l).kind);
     expect(kinds).toEqual(['header', 'change', 'change', 'skipped']);
+  });
+
+  it('writes the change log into the given directory and echoes every log line to stdout under CHANGELOG (F18)', async () => {
+    const db = fakeDb(fixture());
+    const dir = mkdtempSync(join(tmpdir(), 'pidu-'));
+    const lines: string[] = [];
+    const { logPath } = await runMigration(db, { dryRun: false, logDir: dir, log: (l) => lines.push(l) });
+    expect(logPath!.startsWith(dir)).toBe(true);
+    expect(readdirSync(dir)).toEqual([logPath!.slice(dir.length + 1)]);
+    const fileLines = readFileSync(logPath!, 'utf8').trim().split('\n');
+    expect(lines.filter((l) => l.startsWith('CHANGELOG '))).toEqual(fileLines.map((l) => `CHANGELOG ${l}`));
+    expect(lines.some((l) => l.includes('Copy it off this machine'))).toBe(false);
   });
 
   it('stops at the first skipped document and writes nothing after it (F15)', async () => {
@@ -188,29 +205,6 @@ describe('migrate:parameter-id-uniqueness', () => {
     expect(refused).toBe(true);
     expect(snapshot(db)).toBe(before);
     expect(lines).toContain('  job_versions v1 workflows.0.nodes.0');
-  });
-
-  it('moves an object-shaped node key with its Other text key, and --reverse puts them back (F11)', async () => {
-    const data = fixture();
-    data.workflownodes.push({ _id: 'n4', id: 'rf4', service: 'op2', formData: { volume: 5, ladder: 'oth', ladder__otherText: '50bp' } });
-    const db = fakeDb(data);
-    const before = snapshot(db);
-    const { logPath, plan } = await runMigration(db, { dryRun: false, logDir: mkdtempSync(join(tmpdir(), 'pidu-')), log: quiet });
-    expect(Object.keys(db.collections.workflownodes.documents[3].formData)).toEqual(['volume', 'moclo_ladder', 'moclo_ladder__otherText']);
-    expect(plan.fieldRenames).toHaveLength(2);
-    const result = await reverseLog(db, logPath!, { log: quiet });
-    expect(result.skipped).toEqual([]);
-    expect(snapshot(db)).toBe(before);
-  });
-
-  it('--reverse skips a key move whose key was touched since, and lists it (F11)', async () => {
-    const data = fixture();
-    data.workflownodes.push({ _id: 'n4', id: 'rf4', service: 'op2', formData: { ladder: 'x' } });
-    const db = fakeDb(data);
-    const { logPath } = await runMigration(db, { dryRun: false, logDir: mkdtempSync(join(tmpdir(), 'pidu-')), log: quiet });
-    db.collections.workflownodes.documents[3].formData.ladder = 'user re-added';
-    const result = await reverseLog(db, logPath!, { log: quiet });
-    expect(result.skipped).toEqual([{ collection: 'workflownodes', documentId: 'n4', path: 'formData.moclo_ladder' }]);
   });
 
   it('--reverse ignores everything logged for a document the apply marked skipped, and restores the rest (F5)', async () => {

@@ -6,10 +6,23 @@
  *
  *   npm run build
  *   npm run migrate:parameter-id-uniqueness -- --dry                       # report only; writes nothing
- *   npm run migrate:parameter-id-uniqueness                                # apply; writes a change log here
+ *   npm run migrate:parameter-id-uniqueness [-- --log-dir <dir>]           # apply; writes a change log (default: the working directory)
  *   npm run migrate:parameter-id-uniqueness -- --reverse <log> [--dry]     # undo an apply from its log
  *
- * Only id strings are written, each guarded on still holding its old value.
+ * The change log is what --reverse reads, so it must outlive the run. The prod
+ * procedure runs this in a throwaway container (docker run --rm), where the
+ * working directory is deleted on exit. Bind-mount a host directory and point
+ * the log at it, then mount the same directory for --reverse:
+ *
+ *   docker run --rm -v /home/ubuntu/parameter-id-logs:/logs … node dist/parameter-sets/migrate-parameter-id-uniqueness.js --log-dir /logs
+ *   docker run --rm -v /home/ubuntu/parameter-id-logs:/logs … node dist/parameter-sets/migrate-parameter-id-uniqueness.js --reverse /logs/<file>
+ *
+ * Every log line is also echoed to stdout with a CHANGELOG prefix, a backup copy
+ * in the command output.
+ *
+ * Only id strings are written (an object-shaped answer's keys are renamed by a
+ * server-side pipeline that keeps their order and types), each write guarded on
+ * the document still holding its old values.
  * The log is write-ahead: a document's lines are appended before its write.
  * The run stops at the first document that changed since it was read; then run
  * --reverse with the log and apply again. Idempotent: once no id is shared it
@@ -35,13 +48,62 @@ export interface ApplyResult {
   skipped: Array<{ collection: string; documentId: string; reason: string }>;
 }
 
-/** `--reverse <log>` is this script's own; everything else goes through parseScriptFlags (only --dry). */
-export function parseMigrationFlags(args: readonly string[]): { dryRun: boolean; reverse?: string } {
-  const at = args.indexOf('--reverse');
-  if (at === -1) return parseScriptFlags(args);
-  const path = args[at + 1];
-  if (!path || path.startsWith('--')) throw new Error('--reverse needs the path of a change log.');
-  return { ...parseScriptFlags([...args.slice(0, at), ...args.slice(at + 2)]), reverse: path };
+/** `--reverse <log>` and `--log-dir <dir>` are this script's own; everything else goes through parseScriptFlags (only --dry). */
+export function parseMigrationFlags(args: readonly string[]): { dryRun: boolean; reverse?: string; logDir?: string } {
+  const own: { reverse?: string; logDir?: string } = {};
+  let rest = [...args];
+  const take = (flag: string, key: 'reverse' | 'logDir', what: string): void => {
+    const at = rest.indexOf(flag);
+    if (at === -1) return;
+    const value = rest[at + 1];
+    if (!value || value.startsWith('--')) throw new Error(`${flag} needs ${what}.`);
+    own[key] = value;
+    rest = [...rest.slice(0, at), ...rest.slice(at + 2)];
+  };
+  take('--reverse', 'reverse', 'the path of a change log');
+  take('--log-dir', 'logDir', 'a directory to write the change log in');
+  return { ...parseScriptFlags(rest), ...own };
+}
+
+const OLD_KEY_PREFIX = 'formData.';
+const SNAPSHOT_ID = /^parameterSnapshot\.(\d+)\.id$/;
+
+/**
+ * A pipeline update that renames object keys under `formData` in place. Mongo's `$rename` appends the key
+ * to the end of the object; this keeps every key where it was and never reads a value into JS, so BSON
+ * types stay intact. A classic `$set` cannot be mixed with a pipeline, so the id of each moved
+ * `parameterSnapshot` entry is replaced here too, with `$mergeObjects`, which keeps the entry's field order.
+ */
+function keyRenamePipeline(renames: ReadonlyArray<{ from: string; to: string }>, snapshotIds: ReadonlyArray<{ path: string; value: unknown }>): Record<string, unknown>[] {
+  const key = (path: string): string => {
+    if (!path.startsWith(OLD_KEY_PREFIX)) throw new Error(`Cannot rename a key outside formData: ${path}`);
+    return path.slice(OLD_KEY_PREFIX.length);
+  };
+  const set: Record<string, unknown> = {
+    formData: {
+      $arrayToObject: {
+        $map: {
+          input: { $objectToArray: '$formData' },
+          in: { k: { $switch: { branches: renames.map((r) => ({ case: { $eq: ['$$this.k', { $literal: key(r.from) }] }, then: { $literal: key(r.to) } })), default: '$$this.k' } }, v: '$$this.v' }
+        }
+      }
+    }
+  };
+  if (snapshotIds.length > 0) {
+    const branches = snapshotIds.map(({ path, value }) => {
+      const index = SNAPSHOT_ID.exec(path);
+      if (!index) throw new Error(`Cannot write ${path} in the same update as a key rename.`);
+      return { case: { $eq: ['$$i', Number(index[1])] }, then: { $mergeObjects: ['$$entry', { id: { $literal: value } }] } };
+    });
+    set.parameterSnapshot = {
+      $map: {
+        input: { $range: [0, { $size: '$parameterSnapshot' }] },
+        as: 'i',
+        in: { $let: { vars: { entry: { $arrayElemAt: ['$parameterSnapshot', '$$i'] } }, in: { $switch: { branches, default: '$$entry' } } } }
+      }
+    };
+  }
+  return [{ $set: set }];
 }
 
 export async function loadMigrationData(db: mongoose.mongo.Db): Promise<MigrationData> {
@@ -91,8 +153,15 @@ export function blockers(plan: MigrationPlan): string[] {
 }
 
 /** One guarded update per document, in plan order. A document's log lines are appended before its write; the first write that matches nothing is logged as skipped and stops the run. */
-export async function applyPlan(db: mongoose.mongo.Db, plan: MigrationPlan, logPath: string): Promise<ApplyResult> {
-  writeFileSync(logPath, line({ kind: 'header', database: db.databaseName, startedAt: new Date().toISOString(), renames: plan.renames }));
+export async function applyPlan(db: mongoose.mongo.Db, plan: MigrationPlan, logPath: string, opts: { echo?: (line: string) => void } = {}): Promise<ApplyResult> {
+  // Every line goes to the file and, as a backup copy, to `echo` (stdout in the real run).
+  const record = (entry: unknown, first = false): void => {
+    const text = line(entry);
+    if (first) writeFileSync(logPath, text);
+    else appendFileSync(logPath, text);
+    opts.echo?.(text.trimEnd());
+  };
+  record({ kind: 'header', database: db.databaseName, startedAt: new Date().toISOString(), renames: plan.renames }, true);
   type Group = { collection: string; documentId: unknown; changes: FieldChange[]; renames: FieldRename[] };
   const groups = new Map<string, Group>();
   const groupOf = (collection: string, documentId: unknown): Group => {
@@ -105,20 +174,25 @@ export async function applyPlan(db: mongoose.mongo.Db, plan: MigrationPlan, logP
   for (const change of plan.changes) groupOf(change.collection, change.documentId).changes.push(change);
   const result: ApplyResult = { applied: [], renamed: [], skipped: [] };
   for (const group of groups.values()) {
-    for (const rename of group.renames) appendFileSync(logPath, line({ kind: 'rename', ...rename }));
-    for (const change of group.changes) appendFileSync(logPath, line({ kind: 'change', ...change }));
+    for (const rename of group.renames) record({ kind: 'rename', ...rename });
+    for (const change of group.changes) record({ kind: 'change', ...change });
     const filter: Record<string, unknown> = { _id: group.documentId };
     for (const c of group.changes) filter[c.path] = c.oldValue;
     for (const r of group.renames) {
       filter[r.from] = { $exists: true };
       filter[r.to] = { $exists: false };
     }
-    const update: Record<string, unknown> = {};
-    if (group.changes.length > 0) update.$set = Object.fromEntries(group.changes.map((c) => [c.path, c.newValue]));
-    if (group.renames.length > 0) update.$rename = Object.fromEntries(group.renames.map((r) => [r.from, r.to]));
+    // An object-shaped answer's keys move by pipeline (order and types kept); an array-shaped document takes concrete-path `$set`s.
+    const update =
+      group.renames.length > 0
+        ? keyRenamePipeline(
+            group.renames,
+            group.changes.map((c) => ({ path: c.path, value: c.newValue }))
+          )
+        : { $set: Object.fromEntries(group.changes.map((c) => [c.path, c.newValue])) };
     const written = await db.collection(group.collection).updateOne(filter as any, update as any);
     if (written.matchedCount === 0) {
-      appendFileSync(logPath, line({ kind: 'skipped', collection: group.collection, documentId: group.documentId }));
+      record({ kind: 'skipped', collection: group.collection, documentId: group.documentId });
       result.skipped.push({ collection: group.collection, documentId: String(group.documentId), reason: 'changed since it was read' });
       break;
     }
@@ -158,25 +232,13 @@ export async function reverseLog(db: mongoose.mongo.Db, logPath: string, opts: {
   const skippedDocs = new Set(entries.filter((e) => e.kind === 'skipped').map(docKey));
   let restored = 0;
   const skipped: ReverseResult['skipped'] = [];
-  // Newest first. Mongo's $rename appends the key, so a run of key moves goes back in the order it was applied, which restores their original order.
-  const newestFirst = entries.filter((e) => (e.kind === 'change' || e.kind === 'rename') && !skippedDocs.has(docKey(e))).reverse();
-  const undoOrder: any[] = [];
-  let run: any[] = [];
-  const flushRun = (): void => {
-    undoOrder.push(...run.reverse());
-    run = [];
-  };
-  for (const entry of newestFirst) {
-    if (run.length > 0 && !(entry.kind === 'rename' && docKey(entry) === docKey(run[0]))) flushRun();
-    if (entry.kind === 'rename') run.push(entry);
-    else undoOrder.push(entry);
-  }
-  flushRun();
+  // Newest first. Each key move goes back by a pipeline that keeps key order, so the order of undoing between keys does not matter.
+  const undoOrder = entries.filter((e) => (e.kind === 'change' || e.kind === 'rename') && !skippedDocs.has(docKey(e))).reverse();
   for (const entry of undoOrder) {
     const collection = db.collection(entry.collection);
     const isRename = entry.kind === 'rename';
     const filter = isRename ? { _id: entry.documentId, [entry.to]: { $exists: true }, [entry.from]: { $exists: false } } : { _id: entry.documentId, [entry.path]: entry.newValue };
-    const undo = isRename ? { $rename: { [entry.to]: entry.from } } : { $set: { [entry.path]: entry.oldValue } };
+    const undo = isRename ? keyRenamePipeline([{ from: entry.to, to: entry.from }], []) : { $set: { [entry.path]: entry.oldValue } };
     const matched = opts.dryRun ? (await collection.countDocuments(filter as any)) > 0 : (await collection.updateOne(filter as any, undo as any)).matchedCount > 0;
     if (matched) restored += 1;
     else skipped.push({ collection: entry.collection, documentId: String(entry.documentId), path: isRename ? entry.to : entry.path });
@@ -206,8 +268,8 @@ export async function runMigration(
     return { plan, refused: true };
   }
   const logPath = join(opts.logDir, `parameter-id-uniqueness-${new Date().toISOString().replace(/[:.]/g, '-')}.ndjson`);
-  log(`Change log: ${logPath}. Copy it off this machine: --reverse needs it.`);
-  const result = await applyPlan(db, plan, logPath);
+  log(`Change log: ${logPath}. --reverse needs this file: keep it where it outlives the run (see --log-dir). Each line is also printed below, prefixed CHANGELOG.`);
+  const result = await applyPlan(db, plan, logPath, { echo: (l) => log(`CHANGELOG ${l}`) });
   log(`Applied ${result.applied.length} field changes and ${result.renamed.length} key moves; skipped ${result.skipped.length} documents.`);
   for (const s of result.skipped) log(`  skipped ${s.collection} ${s.documentId}: ${s.reason}`);
   if (result.skipped.length > 0) {
@@ -218,7 +280,7 @@ export async function runMigration(
 }
 
 async function main(): Promise<void> {
-  const { dryRun, reverse } = parseMigrationFlags(process.argv.slice(2));
+  const { dryRun, reverse, logDir } = parseMigrationFlags(process.argv.slice(2));
   const uri = process.env.MONGO_URI;
   if (!uri) {
     console.error('MONGO_URI is not set. Run with: npm run migrate:parameter-id-uniqueness');
@@ -232,7 +294,7 @@ async function main(): Promise<void> {
       const { skipped } = await reverseLog(db, reverse, { dryRun });
       if (skipped.length > 0) process.exitCode = 1;
     } else {
-      const { result, refused } = await runMigration(db, { dryRun, logDir: process.cwd() });
+      const { result, refused } = await runMigration(db, { dryRun, logDir: logDir ?? process.cwd() });
       if (refused || (result && result.skipped.length > 0)) process.exitCode = 1;
     }
   } finally {

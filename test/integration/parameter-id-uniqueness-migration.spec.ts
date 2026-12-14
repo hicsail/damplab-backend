@@ -162,4 +162,49 @@ describe('migrate:parameter-id-uniqueness against a real Mongo', () => {
     for (const name of COLLECTIONS.filter((c) => c !== 'workflownodes')) expect(state[name]).toEqual(expected[name]);
     expect((await db.collection('parametersets').findOne({ _id: moclo }))!.parameters[0].id).toBe('ladder');
   });
+
+  describe('an object-shaped answer whose moved key is not last (F19)', () => {
+    const n5 = new ObjectId();
+    const legacyNode = {
+      _id: n5,
+      id: 'rf5',
+      service: op2,
+      formData: { ladder: 'oth', volume: new Double(5), ladder__otherText: 'free' },
+      parameterSnapshot: [
+        { name: 'Ladder', id: 'ladder', displayValue: 'oth' },
+        { id: 'volume', name: 'Volume' }
+      ]
+    };
+    beforeEach(async () => {
+      // A third Gel answer keeps the keeper tie (3 to 3, the older set wins), so MoClo is the set renamed.
+      await db.collection('workflownodes').insertMany([legacyNode, { _id: new ObjectId(), id: 'rf6', service: op1, formData: [{ id: 'ladder', value: 'c' }] }]);
+    });
+
+    it('apply keeps the key order and the BSON types; the snapshot entry keeps its field order', async () => {
+      await runMigration(db, { dryRun: false, logDir: mkdtempSync(join(tmpdir(), 'pidu-')), log: quiet });
+      const node = await db.collection('workflownodes').findOne({ _id: n5 }, { promoteValues: false });
+      expect(Object.keys(node!.formData)).toEqual(['moclo_ladder', 'volume', 'moclo_ladder__otherText']);
+      expect(node!.formData.volume).toBeInstanceOf(Double);
+      expect(String(node!.formData.volume)).toBe(String(new Double(5)));
+      expect(Object.keys(node!.parameterSnapshot[0])).toEqual(['name', 'id', 'displayValue']);
+      expect(node!.parameterSnapshot[0].id).toBe('moclo_ladder');
+      expect(node!.parameterSnapshot[1]).toEqual({ id: 'volume', name: 'Volume' });
+    });
+
+    it('--reverse puts the document back byte-for-byte', async () => {
+      const before = await dump();
+      const { logPath } = await runMigration(db, { dryRun: false, logDir: mkdtempSync(join(tmpdir(), 'pidu-')), log: quiet });
+      expect(await dump()).not.toBe(before);
+      const { skipped } = await reverseLog(db, logPath!, { log: quiet });
+      expect(skipped).toEqual([]);
+      expect(await dump()).toBe(before);
+    });
+
+    it('--reverse skips a key move whose key was touched since, and lists it', async () => {
+      const { logPath } = await runMigration(db, { dryRun: false, logDir: mkdtempSync(join(tmpdir(), 'pidu-')), log: quiet });
+      await db.collection('workflownodes').updateOne({ _id: n5 }, { $set: { 'formData.ladder__otherText': 'user re-added' } });
+      const { skipped } = await reverseLog(db, logPath!, { log: quiet });
+      expect(skipped.map((s) => s.path)).toContain('formData.moclo_ladder__otherText');
+    });
+  });
 });
