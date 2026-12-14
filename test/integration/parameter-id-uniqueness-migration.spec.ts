@@ -1,8 +1,9 @@
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import mongoose from 'mongoose';
-import { reverseLog, runMigration } from '../../src/parameter-sets/migrate-parameter-id-uniqueness';
+import { applyPlan, loadMigrationData, reverseLog, runMigration } from '../../src/parameter-sets/migrate-parameter-id-uniqueness';
+import { planParameterIdUniqueness } from '../../src/parameter-sets/parameter-id-uniqueness.plan';
 import { findParameterSetClashes } from '../../src/services/effective-parameters';
 
 const { EJSON } = mongoose.mongo.BSON;
@@ -20,6 +21,7 @@ describe('migrate:parameter-id-uniqueness against a real Mongo', () => {
   const n1 = new ObjectId();
   const n2 = new ObjectId();
   const n3 = new ObjectId();
+  const n4 = new ObjectId();
   const dump = async (): Promise<string> =>
     EJSON.stringify(Object.fromEntries(await Promise.all(COLLECTIONS.map(async (name) => [name, await db.collection(name).find({}, { promoteValues: false }).sort({ _id: 1 }).toArray()]))), {
       relaxed: false
@@ -69,7 +71,9 @@ describe('migrate:parameter-id-uniqueness against a real Mongo', () => {
         parameterSnapshot: [{ id: 'ladder', name: 'Ladder', displayValue: 'x' }],
         reactNode: { data: { parameters: [{ id: 'ladder' }] } },
         updatedAt: new Date('2026-01-01')
-      }
+      },
+      // The legacy answer shape: formData is an object keyed by parameter id.
+      { _id: n4, id: 'rf4', service: op2, formData: { volume: new Double(5), ladder: 'x', ladder__otherText: 'free' } }
     ]);
     const wf = new ObjectId();
     await db.collection('workflows').insertOne({ _id: wf, nodes: [n3] });
@@ -83,8 +87,10 @@ describe('migrate:parameter-id-uniqueness against a real Mongo', () => {
 
   it('--dry leaves the database byte-for-byte unchanged (pin 10)', async () => {
     const before = await dump();
-    await runMigration(db, { dryRun: true, logDir: mkdtempSync(join(tmpdir(), 'pidu-')), log: quiet });
+    const dir = mkdtempSync(join(tmpdir(), 'pidu-'));
+    await runMigration(db, { dryRun: true, logDir: dir, log: quiet });
     expect(await dump()).toBe(before);
+    expect(readdirSync(dir)).toEqual([]);
   });
 
   it('apply changes only the id strings, the sets can then share an operation, and a re-run finds nothing (pins 11, 13, 15)', async () => {
@@ -99,6 +105,11 @@ describe('migrate:parameter-id-uniqueness against a real Mongo', () => {
     const op = await db.collection('damplabservices').findOne({ _id: op2 });
     expect(op!.parameters[0].showIf.parameterId).toBe('moclo_ladder');
     expect(plan.changes.length).toBe(6);
+    // The object-shaped node's keys moved with $rename: same values, same BSON types.
+    const legacy = await db.collection('workflownodes').findOne({ _id: n4 }, { promoteValues: false });
+    expect(Object.keys(legacy!.formData)).toEqual(['volume', 'moclo_ladder', 'moclo_ladder__otherText']);
+    expect(legacy!.formData.volume).toBeInstanceOf(Double);
+    expect(String(legacy!.formData.volume)).toBe(String(new Double(5)));
     const settled = await dump();
     const again = await runMigration(db, { dryRun: false, logDir: mkdtempSync(join(tmpdir(), 'pidu-')), log: quiet });
     expect(again.plan.renames).toEqual([]);
@@ -118,6 +129,37 @@ describe('migrate:parameter-id-uniqueness against a real Mongo', () => {
     await db.collection('workflownodes').updateOne({ _id: n3 }, { $set: { 'formData.1.id': 'edited_later' } });
     const { skipped } = await reverseLog(db, logPath!, { log: quiet });
     expect(skipped).toEqual([{ collection: 'workflownodes', documentId: String(n3), path: 'formData.1.id' }]);
+    // The edited field stays as edited, and everything else was restored.
+    const node = await db.collection('workflownodes').findOne({ _id: n3 });
+    expect(node!.formData.map((e: any) => e.id)).toEqual(['volume', 'edited_later']);
+    expect(node!.parameterSnapshot[0].id).toBe('ladder');
+    expect((await db.collection('workflownodes').findOne({ _id: n4 }))!.formData).toHaveProperty('ladder');
+    expect((await db.collection('parametersets').findOne({ _id: moclo }))!.parameters[0].id).toBe('ladder');
+    expect((await db.collection('damplabservices').findOne({ _id: op2 }))!.parameters[0].showIf.parameterId).toBe('ladder');
+    expect((await db.collection('job_versions').findOne({}))!.workflows[0].nodes[0].formData[0].id).toBe('ladder');
+  });
+
+  it('an object-shaped node comes back from --reverse with its types intact, byte-for-byte (F11)', async () => {
+    const before = await dump();
+    const { logPath } = await runMigration(db, { dryRun: false, logDir: mkdtempSync(join(tmpdir(), 'pidu-')), log: quiet });
+    expect(await dump()).not.toBe(before);
+    await reverseLog(db, logPath!, { log: quiet });
+    const legacy = await db.collection('workflownodes').findOne({ _id: n4 }, { promoteValues: false });
+    expect(Object.keys(legacy!.formData)).toEqual(['volume', 'ladder', 'ladder__otherText']);
+    expect(legacy!.formData.volume).toBeInstanceOf(Double);
+    expect(await dump()).toBe(before);
+  });
+
+  it('an edit between plan and apply stops the run at that document and nothing after it is written (F15)', async () => {
+    const plan = planParameterIdUniqueness(await loadMigrationData(db));
+    await db.collection('workflownodes').updateOne({ _id: n3 }, { $set: { 'formData.1.id': 'edited_later' } });
+    const afterEdit = await dump();
+    const result = await applyPlan(db, plan, join(mkdtempSync(join(tmpdir(), 'pidu-')), 'log.ndjson'));
+    expect(result.skipped).toEqual([{ collection: 'workflownodes', documentId: String(n3), reason: 'changed since it was read' }]);
+    // Only the object-shaped node, written before n3, moved; versions, operations, sets and screening are untouched.
+    const state = JSON.parse(await dump());
+    const expected = JSON.parse(afterEdit);
+    for (const name of COLLECTIONS.filter((c) => c !== 'workflownodes')) expect(state[name]).toEqual(expected[name]);
     expect((await db.collection('parametersets').findOne({ _id: moclo }))!.parameters[0].id).toBe('ladder');
   });
 });

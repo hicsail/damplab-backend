@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, readdirSync } from 'node:fs';
+import { appendFileSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { applyPlan, formatReport, loadMigrationData, parseMigrationFlags, reverseLog, runMigration } from './migrate-parameter-id-uniqueness';
@@ -16,12 +16,25 @@ class FakeCollection {
     return { toArray: async () => this.documents.map((d) => JSON.parse(JSON.stringify(d))) };
   }
   private matches(doc: any, filter: Record<string, unknown>): boolean {
-    return Object.entries(filter).every(([path, want]) => (path === '_id' ? String(doc._id) === String(want) : JSON.stringify(getAt(doc, path)) === JSON.stringify(want)));
+    return Object.entries(filter).every(([path, want]) => {
+      if (path === '_id') return String(doc._id) === String(want);
+      if (want && typeof want === 'object' && '$exists' in want) return (getAt(doc, path) !== undefined) === (want as any).$exists;
+      return JSON.stringify(getAt(doc, path)) === JSON.stringify(want);
+    });
   }
-  async updateOne(filter: Record<string, unknown>, update: { $set: Record<string, unknown> }): Promise<{ matchedCount: number }> {
+  async updateOne(filter: Record<string, unknown>, update: { $set?: Record<string, unknown>; $rename?: Record<string, string> }): Promise<{ matchedCount: number }> {
     const doc = this.documents.find((d) => this.matches(d, filter));
     if (!doc) return { matchedCount: 0 };
-    for (const [path, value] of Object.entries(update.$set)) setAt(doc, path, value);
+    for (const [path, value] of Object.entries(update.$set ?? {})) setAt(doc, path, value);
+    for (const [from, to] of Object.entries(update.$rename ?? {})) {
+      const parent = from
+        .split('.')
+        .slice(0, -1)
+        .reduce((at: any, k) => at[k], doc);
+      const entries = Object.entries(parent).map(([k, v]) => [k === from.split('.').pop() ? to.split('.').pop()! : k, v] as const);
+      for (const k of Object.keys(parent)) delete parent[k];
+      for (const [k, v] of entries) parent[k] = v;
+    }
     return { matchedCount: 1 };
   }
   async countDocuments(filter: Record<string, unknown>): Promise<number> {
@@ -112,7 +125,131 @@ describe('migrate:parameter-id-uniqueness', () => {
     const logPath = join(mkdtempSync(join(tmpdir(), 'pidu-')), 'log.ndjson');
     const result = await applyPlan(db, plan, logPath);
     expect(result.skipped).toEqual([{ collection: 'workflownodes', documentId: 'n3', reason: 'changed since it was read' }]);
-    expect(readFileSync(logPath, 'utf8')).not.toContain('"n3"');
+    const kinds = readFileSync(logPath, 'utf8')
+      .trim()
+      .split('\n')
+      .map((l) => JSON.parse(l).kind);
+    expect(kinds).toEqual(['header', 'change', 'change', 'skipped']);
+  });
+
+  it('stops at the first skipped document and writes nothing after it (F15)', async () => {
+    const db = fakeDb(fixture());
+    const plan = planParameterIdUniqueness(await loadMigrationData(db));
+    db.collections.workflownodes.documents[2].formData[0].id = 'edited';
+    const result = await applyPlan(db, plan, join(mkdtempSync(join(tmpdir(), 'pidu-')), 'log.ndjson'));
+    expect(result.applied).toEqual([]);
+    expect(db.collections.parametersets.documents[1].parameters[0].id).toBe('ladder');
+    expect(db.collections.parametersets.documents[1].parameters[1].showIf.parameterId).toBe('ladder');
+  });
+
+  it('runMigration says what was skipped, that the run stopped, and to reverse (F15)', async () => {
+    const db = fakeDb(fixture());
+    const lines: string[] = [];
+    const dir = mkdtempSync(join(tmpdir(), 'pidu-'));
+    // runMigration reads and writes in one call, so the edit lands between its read and its write.
+    const original = db.collections.workflownodes.updateOne.bind(db.collections.workflownodes);
+    db.collections.workflownodes.updateOne = async (f: any, u: any): Promise<{ matchedCount: number }> => {
+      db.collections.workflownodes.documents[2].formData[0].id = 'edited';
+      return original(f, u);
+    };
+    const { result } = await runMigration(db, { dryRun: false, logDir: dir, log: (l) => lines.push(l) });
+    expect(result!.skipped).toHaveLength(1);
+    expect(lines).toContain('  skipped workflownodes n3: changed since it was read');
+    expect(lines).toContain('The run stopped at the first skipped document; nothing after it was written.');
+    expect(lines).toContain('Run --reverse with this log, then run the migration again.');
+  });
+
+  it('writes nothing, not even a log, while a set lists an id twice, and the dry run names it (F4)', async () => {
+    const data = fixture();
+    data.parametersets[1].parameters.push({ id: 'ladder', name: 'Ladder again', type: 'string' });
+    const db = fakeDb(data);
+    const before = snapshot(db);
+    const dir = mkdtempSync(join(tmpdir(), 'pidu-'));
+    const lines: string[] = [];
+    const { refused, logPath } = await runMigration(db, { dryRun: false, logDir: dir, log: (l) => lines.push(l) });
+    expect(refused).toBe(true);
+    expect(logPath).toBeUndefined();
+    expect(snapshot(db)).toBe(before);
+    expect(readdirSync(dir)).toEqual([]);
+    expect(lines).toContain('  "MoClo" lists "ladder" twice');
+    expect(lines.some((l) => l.includes('Delete the duplicate parameter in the set editor'))).toBe(true);
+    const dry: string[] = [];
+    await runMigration(db, { dryRun: true, logDir: dir, log: (l) => dry.push(l) });
+    expect(dry).toContain('  "MoClo" lists "ladder" twice');
+  });
+
+  it('writes nothing while a job version node holds an moved id as an object (F11)', async () => {
+    const data = fixture();
+    data.job_versions = [{ _id: 'v1', jobId: 'job2', workflows: [{ nodes: [{ id: 'rf3', serviceId: 'op2', formData: { ladder: 'x' } }] }] }];
+    const db = fakeDb(data);
+    const before = snapshot(db);
+    const lines: string[] = [];
+    const { refused } = await runMigration(db, { dryRun: false, logDir: mkdtempSync(join(tmpdir(), 'pidu-')), log: (l) => lines.push(l) });
+    expect(refused).toBe(true);
+    expect(snapshot(db)).toBe(before);
+    expect(lines).toContain('  job_versions v1 workflows.0.nodes.0');
+  });
+
+  it('moves an object-shaped node key with its Other text key, and --reverse puts them back (F11)', async () => {
+    const data = fixture();
+    data.workflownodes.push({ _id: 'n4', id: 'rf4', service: 'op2', formData: { volume: 5, ladder: 'oth', ladder__otherText: '50bp' } });
+    const db = fakeDb(data);
+    const before = snapshot(db);
+    const { logPath, plan } = await runMigration(db, { dryRun: false, logDir: mkdtempSync(join(tmpdir(), 'pidu-')), log: quiet });
+    expect(Object.keys(db.collections.workflownodes.documents[3].formData)).toEqual(['volume', 'moclo_ladder', 'moclo_ladder__otherText']);
+    expect(plan.fieldRenames).toHaveLength(2);
+    const result = await reverseLog(db, logPath!, { log: quiet });
+    expect(result.skipped).toEqual([]);
+    expect(snapshot(db)).toBe(before);
+  });
+
+  it('--reverse skips a key move whose key was touched since, and lists it (F11)', async () => {
+    const data = fixture();
+    data.workflownodes.push({ _id: 'n4', id: 'rf4', service: 'op2', formData: { ladder: 'x' } });
+    const db = fakeDb(data);
+    const { logPath } = await runMigration(db, { dryRun: false, logDir: mkdtempSync(join(tmpdir(), 'pidu-')), log: quiet });
+    db.collections.workflownodes.documents[3].formData.ladder = 'user re-added';
+    const result = await reverseLog(db, logPath!, { log: quiet });
+    expect(result.skipped).toEqual([{ collection: 'workflownodes', documentId: 'n4', path: 'formData.moclo_ladder' }]);
+  });
+
+  it('--reverse ignores everything logged for a document the apply marked skipped, and restores the rest (F5)', async () => {
+    const db = fakeDb(fixture());
+    const plan = planParameterIdUniqueness(await loadMigrationData(db));
+    db.collections.workflownodes.documents[2].formData[0].id = 'edited';
+    const logPath = join(mkdtempSync(join(tmpdir(), 'pidu-')), 'log.ndjson');
+    await applyPlan(db, plan, logPath);
+    const result = await reverseLog(db, logPath, { log: quiet });
+    expect(result).toMatchObject({ restored: 0, skipped: [] });
+    expect(db.collections.workflownodes.documents[2].formData[0].id).toBe('edited');
+  });
+
+  it('--reverse reports a line left in the log by a crash before its write as skipped (F5)', async () => {
+    const db = fakeDb(fixture());
+    const plan = planParameterIdUniqueness(await loadMigrationData(db));
+    const logPath = join(mkdtempSync(join(tmpdir(), 'pidu-')), 'log.ndjson');
+    await applyPlan(db, plan, logPath);
+    appendFileSync(logPath, `${JSON.stringify({ kind: 'change', collection: 'workflownodes', documentId: 'n1', path: 'formData.0.id', oldValue: 'ladder', newValue: 'never_written' })}\n`);
+    const result = await reverseLog(db, logPath, { log: quiet });
+    expect(result.skipped).toEqual([{ collection: 'workflownodes', documentId: 'n1', path: 'formData.0.id' }]);
+    expect(result.restored).toBe(plan.changes.length);
+  });
+
+  it('--reverse ignores a truncated last line and restores the rest; a bad line elsewhere throws (F5)', async () => {
+    const db = fakeDb(fixture());
+    const before = snapshot(db);
+    const { logPath } = await runMigration(db, { dryRun: false, logDir: mkdtempSync(join(tmpdir(), 'pidu-')), log: quiet });
+    const complete = readFileSync(logPath!, 'utf8');
+    appendFileSync(logPath!, '{"kind":"change","collection":"workflownod');
+    const lines: string[] = [];
+    const result = await reverseLog(db, logPath!, { log: (l) => lines.push(l) });
+    expect(result.truncatedLastLine).toBe(true);
+    expect(lines).toContain('Ignored a truncated last line of the log.');
+    expect(snapshot(db)).toBe(before);
+    const broken = complete.split('\n');
+    broken[1] = '{"kind":"change"';
+    writeFileSync(logPath!, broken.join('\n'));
+    await expect(reverseLog(db, logPath!, { log: quiet })).rejects.toThrow();
   });
 
   it('--reverse straight after apply restores every touched document exactly (pin 16)', async () => {
@@ -152,12 +289,16 @@ describe('migrate:parameter-id-uniqueness', () => {
       counts: { nodes: 0, versionNodes: 0, conditions: 0, screeningRuns: 0 },
       jobIds: [],
       screeningRunsNotRestamped: ['r3'],
-      legacyNodes: ['workflownodes n9'],
+      screeningRunsNoFingerprint: ['r4'],
+      legacyVersionNodes: ['job_versions v9 workflows.0.nodes.0'],
+      duplicateIdsInSets: [],
+      fieldRenames: [],
       changes: []
     };
     const lines = formatReport(plan);
     expect(lines).toContain('  "Custom": ladder → moclo_ladder');
     expect(lines.some((l) => l.includes('r3'))).toBe(true);
-    expect(lines.some((l) => l.includes('workflownodes n9'))).toBe(true);
+    expect(lines).toContain('Screening runs with no fingerprint, left as they are: r4');
+    expect(lines).toContain('  job_versions v9 workflows.0.nodes.0');
   });
 });

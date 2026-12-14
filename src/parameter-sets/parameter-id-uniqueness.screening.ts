@@ -23,7 +23,7 @@ function fingerprintsOf(job: any, sets: any[], services: any[], nodes: any[], wo
   const nodeById = new Map(nodes.map((n) => [String(n._id), n] as const));
   const workflowById = new Map(workflows.map((w) => [String(w._id), w] as const));
   const answers: FlaggedAnswer[] = [];
-  for (const workflowId of job.workflows ?? []) {
+  for (const workflowId of new Set<string>((job.workflows ?? []).map(String))) {
     for (const nodeRef of workflowById.get(String(workflowId))?.nodes ?? []) {
       const node = nodeById.get(String(nodeRef));
       const service = node?.service ? serviceById.get(String(node.service)) : undefined;
@@ -34,16 +34,25 @@ function fingerprintsOf(job: any, sets: any[], services: any[], nodes: any[], wo
   return { legacy: computeScreeningFingerprint(answers, screeningCustomerDetails(job)), answers: computeAnswersFingerprint(answers) };
 }
 
-export function screeningRunChanges(data: MigrationData, after: Pick<MigrationData, 'parameterSets' | 'services' | 'nodes'>, jobIds: string[]): { changes: FieldChange[]; notRestamped: string[] } {
+export function screeningRunChanges(
+  data: MigrationData,
+  after: Pick<MigrationData, 'parameterSets' | 'services' | 'nodes'>,
+  jobIds: string[]
+): { changes: FieldChange[]; notRestamped: string[]; noFingerprint: string[] } {
   const out: FieldChange[] = [];
   const notRestamped: string[] = [];
+  const noFingerprint: string[] = [];
   for (const jobId of jobIds) {
     const job = data.jobs.find((j) => String(j._id) === jobId);
     if (!job) continue;
     const before = fingerprintsOf(job, data.parameterSets, data.services, data.nodes, data.workflows);
     const next = fingerprintsOf(job, after.parameterSets, after.services, after.nodes, data.workflows);
     if (before.answers === next.answers && before.legacy === next.legacy) continue;
-    for (const run of data.screeningRuns.filter((r) => String(r.jobId) === jobId && r.fingerprint)) {
+    for (const run of data.screeningRuns.filter((r) => String(r.jobId) === jobId)) {
+      if (!run.fingerprint) {
+        noFingerprint.push(String(run._id));
+        continue;
+      }
       if (!runFingerprintMatches(run, before)) {
         notRestamped.push(String(run._id));
         continue;
@@ -52,5 +61,5 @@ export function screeningRunChanges(data: MigrationData, after: Pick<MigrationDa
       out.push({ collection: 'screening_runs', documentId: run._id, path: 'fingerprint', oldValue: run.fingerprint, newValue });
     }
   }
-  return { changes: out, notRestamped };
+  return { changes: out, notRestamped, noFingerprint };
 }

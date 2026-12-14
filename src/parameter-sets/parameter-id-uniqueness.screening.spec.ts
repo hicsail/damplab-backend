@@ -59,4 +59,53 @@ describe('screening runs across the rename (pin 12)', () => {
     expect(plan.changes.filter((c) => c.collection === 'screening_runs')).toEqual([]);
     expect(plan.screeningRunsNotRestamped).toEqual([]);
   });
+
+  it('counts a workflow listed twice on a job once, as the service does, so its runs are restamped', () => {
+    const runs = [{ _id: 'r1', jobId: 'jobB', fingerprint: computeAnswersFingerprint(answersFor('insert')), fingerprintVersion: 2 }];
+    const plan = planParameterIdUniqueness({ ...base(runs), jobs: [{ ...job, workflows: ['wfB', 'wfB'] }] });
+    expect(plan.counts.screeningRuns).toBe(1);
+    expect(plan.screeningRunsNotRestamped).toEqual([]);
+  });
+
+  it('lists a run with an empty or missing fingerprint apart, and leaves it as it is', () => {
+    const runs = [
+      { _id: 'r1', jobId: 'jobB', fingerprint: '', fingerprintVersion: 2 },
+      { _id: 'r2', jobId: 'jobB', fingerprintVersion: 2 },
+      { _id: 'r3', jobId: 'jobB', fingerprint: computeAnswersFingerprint(answersFor('insert')), fingerprintVersion: 2 }
+    ];
+    const plan = planParameterIdUniqueness(base(runs));
+    expect(plan.screeningRunsNoFingerprint).toEqual(['r1', 'r2']);
+    expect(plan.screeningRunsNotRestamped).toEqual([]);
+    expect(plan.changes.filter((c) => c.collection === 'screening_runs').map((c) => c.documentId)).toEqual(['r3']);
+  });
+
+  describe('answer shapes', () => {
+    const table = { id: 'insert', name: 'Insert', type: 'table', screening: true, screeningFields: ['seq'], columns: [{ id: 'seq', name: 'Sequence', type: 'string' }] };
+    const shaped = (param: any, formData: (id: string) => any[]): { runFor: (id: string) => any; data: any } => {
+      const runFor = (id: string): any => {
+        const answers = nodeFlaggedAnswers('rfA', [{ ...param, id }], formData(id));
+        return { _id: 'r1', jobId: 'jobB', fingerprint: computeAnswersFingerprint(answers), fingerprintVersion: 2, answers };
+      };
+      const data = base([runFor('insert')]);
+      data.parameterSets[1].parameters = [{ ...param, id: 'insert' }];
+      data.parameterSets[0].parameters = [{ ...insert }];
+      data.nodes[2].formData = formData('insert');
+      return { runFor, data };
+    };
+    const restampedTo = (param: any, formData: (id: string) => any[]): void => {
+      const { runFor, data } = shaped(param, formData);
+      expect(runFor('insert').answers).not.toEqual([]);
+      const plan = planParameterIdUniqueness(data);
+      expect(plan.screeningRunsNotRestamped).toEqual([]);
+      expect(plan.changes.filter((c) => c.collection === 'screening_runs')).toMatchObject([{ documentId: 'r1', newValue: computeAnswersFingerprint(runFor('assembly_insert').answers) }]);
+    };
+
+    it('a multi-value answer', () => restampedTo({ ...insert, allowMultipleValues: true }, (id) => [{ id, value: ['ATGC', 'GGCC'] }]));
+    it('a Table / file answer', () => restampedTo(table, (id) => [{ id, value: { key: 'uploads/sheet.csv', filename: 'sheet.csv' } }]));
+    it('an answer with an Other text entry beside it, whose id moves with its parent', () =>
+      restampedTo(insert, (id) => [
+        { id, value: 'ATGC' },
+        { id: `${id}__otherText`, value: 'free text' }
+      ]));
+  });
 });

@@ -20,3 +20,6 @@
 /*-export.json
 # Certs
 /secure_dna/certs/
+
+# Parameter-id migration change logs (written to the directory it is run from)
+/parameter-id-uniqueness-*.ndjson

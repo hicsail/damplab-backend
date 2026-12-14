@@ -1,5 +1,5 @@
 import { findParameterSetClashes } from '../services/effective-parameters';
-import { MigrationData, MigrationPlan, planParameterIdUniqueness, planRenames, withChanges } from './parameter-id-uniqueness.plan';
+import { MigrationData, MigrationPlan, planParameterIdUniqueness, planRenames, withChanges, withRenames } from './parameter-id-uniqueness.plan';
 
 const oid = (n: number): string => n.toString(16).padStart(24, '0');
 const GEL = oid(1);
@@ -188,11 +188,89 @@ describe('planParameterIdUniqueness', () => {
     expect(rows(plan).some((r) => r[1] === 'n3')).toBe(true);
   });
 
-  it('lists a node whose formData is the legacy object shape, and leaves it alone', () => {
-    const legacy = { _id: 'n9', id: 'rf9', service: 'op2', formData: { ladder: 'm1' } };
-    const plan = planParameterIdUniqueness(data({ parameterSets: [gel, moclo], services: [gelOp, mocloOp], nodes: [...gelNodes, legacy] }));
-    expect(plan.legacyNodes).toEqual(['workflownodes n9']);
-    expect(rows(plan).some((r) => r[1] === 'n9')).toBe(false);
+  it('moves the keys of a node whose formData is the legacy object shape, with its Other text key (F11)', () => {
+    const legacy = { _id: 'n9', id: 'rf9', service: 'op2', formData: { volume: 5, ladder: 'oth', ladder__otherText: '50bp' }, parameterSnapshot: [{ id: 'ladder', name: 'Ladder' }] };
+    const plan = planParameterIdUniqueness(
+      data({
+        parameterSets: [gel, moclo],
+        services: [gelOp, mocloOp],
+        nodes: [...gelNodes, legacy],
+        workflows: [{ _id: 'wf9', nodes: ['n9'] }],
+        jobs: [{ _id: 'job9', workflows: ['wf9'] }]
+      })
+    );
+    expect(plan.fieldRenames).toEqual([
+      { collection: 'workflownodes', documentId: 'n9', from: 'formData.ladder', to: 'formData.moclo_ladder' },
+      { collection: 'workflownodes', documentId: 'n9', from: 'formData.ladder__otherText', to: 'formData.moclo_ladder__otherText' }
+    ]);
+    expect(rows(plan).filter((r) => r[1] === 'n9')).toEqual([['workflownodes', 'n9', 'parameterSnapshot.0.id', 'ladder', 'moclo_ladder']]);
+    expect(plan.counts.nodes).toBe(1);
+    expect(plan.jobIds).toEqual(['job9']);
+    expect(plan.legacyVersionNodes).toEqual([]);
+  });
+
+  it('withRenames moves the keys in order and mutates nothing', () => {
+    const legacy = { _id: 'n9', formData: { volume: 5, ladder: 'oth', other: 1 } };
+    const [moved] = withRenames([legacy], 'workflownodes', [{ collection: 'workflownodes', documentId: 'n9', from: 'formData.ladder', to: 'formData.moclo_ladder' }]);
+    expect(Object.keys(moved.formData)).toEqual(['volume', 'moclo_ladder', 'other']);
+    expect(Object.keys(legacy.formData)).toEqual(['volume', 'ladder', 'other']);
+  });
+
+  it('lists a job version node holding an moved id as an object, instead of rewriting it (F11)', () => {
+    const legacyVersion = { _id: 'v9', jobId: 'job2', workflows: [{ nodes: [{ id: 'rf3', serviceId: 'op2', formData: { ladder: 'm1' } }] }] };
+    const plan = planParameterIdUniqueness(data({ parameterSets: [gel, moclo], services: [gelOp, mocloOp], nodes: gelNodes, versions: [legacyVersion] }));
+    expect(plan.legacyVersionNodes).toEqual(['job_versions v9 workflows.0.nodes.0']);
+    expect(rows(plan).some((r) => r[1] === 'v9')).toBe(false);
+    expect(plan.fieldRenames).toEqual([]);
+  });
+
+  it('reports a renamed set that lists the id twice (F4)', () => {
+    const twice = set(MOCLO, 'MoClo', { id: 'ladder', name: 'Ladder' }, { id: 'ladder', name: 'Ladder again' });
+    const plan = planParameterIdUniqueness(data({ parameterSets: [gel, twice], services: [gelOp, mocloOp], nodes: gelNodes }));
+    expect(plan.duplicateIdsInSets).toEqual([{ setId: MOCLO, setName: 'MoClo', id: 'ladder' }]);
+    expect(planParameterIdUniqueness(fixture()).duplicateIdsInSets).toEqual([]);
+  });
+
+  it('rewrites a condition inside an all group (F7)', () => {
+    const grouped = set(
+      MOCLO,
+      'MoClo',
+      { id: 'ladder', name: 'Ladder' },
+      {
+        id: 'notes',
+        name: 'Notes',
+        showIf: {
+          all: [
+            { parameterId: 'ladder', op: 'eq', value: 'x' },
+            { parameterId: 'notes', op: 'eq', value: 'y' }
+          ]
+        }
+      }
+    );
+    const plan = planParameterIdUniqueness(data({ parameterSets: [gel, grouped], services: [gelOp, mocloOp], nodes: gelNodes }));
+    expect(rows(plan).filter((r) => r[0] === 'parametersets')).toEqual([
+      ['parametersets', MOCLO, 'parameters.1.showIf.all.0.parameterId', 'ladder', 'moclo_ladder'],
+      ['parametersets', MOCLO, 'parameters.0.id', 'ladder', 'moclo_ladder']
+    ]);
+  });
+
+  it('an operation using both sets moves its answers only when the renamed set comes first among the sets holding the id (F7)', () => {
+    const answers = [node('n1', 'op1', 'ladder'), node('n2', 'op1', 'ladder')];
+    const renamedFirst = planParameterIdUniqueness(
+      data({ parameterSets: [gel, moclo], services: [gelOp, op('op4', 'Both, MoClo first', [MOCLO, GEL])], nodes: [...answers, node('n6', 'op4', 'ladder')] })
+    );
+    expect(rows(renamedFirst).filter((r) => r[0] === 'workflownodes')).toEqual([['workflownodes', 'n6', 'formData.0.id', 'ladder', 'moclo_ladder']]);
+    const keeperFirst = planParameterIdUniqueness(
+      data({ parameterSets: [gel, moclo], services: [gelOp, op('op3', 'Both, Gel first', [GEL, MOCLO])], nodes: [...answers, node('n5', 'op3', 'ladder')] })
+    );
+    expect(keeperFirst.renames).toHaveLength(1);
+    expect(rows(keeperFirst).filter((r) => r[0] === 'workflownodes')).toEqual([]);
+  });
+
+  it('rewrites a qualified condition on an own parameter of an operation that does not use the renamed set (F7)', () => {
+    const outsider = op('op5', 'Gel only', [GEL], [{ id: 'probe', name: 'Probe', showIf: { parameterId: 'ladder', parameterSetId: MOCLO, op: 'eq', value: 'x' } }]);
+    const plan = planParameterIdUniqueness(data({ parameterSets: [gel, moclo], services: [gelOp, outsider], nodes: gelNodes }));
+    expect(rows(plan).filter((r) => r[0] === 'damplabservices')).toEqual([['damplabservices', 'op5', 'parameters.0.showIf.parameterId', 'ladder', 'moclo_ladder']]);
   });
 
   it('finds nothing to do on the data it leaves behind, and the two sets no longer clash (pins 13, 15)', () => {

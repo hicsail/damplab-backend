@@ -29,6 +29,18 @@ export interface FieldChange {
   newValue: unknown;
 }
 
+/**
+ * A key moved inside an object-shaped `formData` (the legacy answer shape),
+ * written as a guarded `$rename` so the value keeps its stored BSON type.
+ * `from` and `to` are full dotted paths, such as `formData.ladder`.
+ */
+export interface FieldRename {
+  collection: string;
+  documentId: unknown;
+  from: string;
+  to: string;
+}
+
 export interface ParameterRename {
   setId: string;
   setName: string;
@@ -55,14 +67,20 @@ export interface MigrationPlan {
   overrides: OverrideRename[];
   /** In write order: workflownodes, job_versions, screening_runs, damplabservices, parametersets (a set's own rename last). */
   changes: FieldChange[];
+  /** Object-shaped answer keys moved with `$rename`; all in `workflownodes`, so they are written with that collection's changes. */
+  fieldRenames: FieldRename[];
   /** Operations that use a renamed set. */
   operations: Array<{ id: string; name: string }>;
   counts: { nodes: number; versionNodes: number; conditions: number; screeningRuns: number };
   jobIds: string[];
   /** Screening runs of affected jobs whose fingerprint did not reproduce from the data as it was: already out of date, left as they are. */
   screeningRunsNotRestamped: string[];
-  /** Nodes whose formData is the legacy object shape: listed, not rewritten. */
-  legacyNodes: string[];
+  /** Screening runs of affected jobs with an empty or missing fingerprint: nothing to restamp, left as they are. */
+  screeningRunsNoFingerprint: string[];
+  /** Job version nodes holding a moved id in the legacy object shape. `$rename` cannot cross their arrays, so apply refuses while any exist. */
+  legacyVersionNodes: string[];
+  /** Renamed sets that list the renamed id twice: renaming one copy leaves the id shared, so apply refuses while any exist. */
+  duplicateIdsInSets: Array<{ setId: string; setName: string; id: string }>;
 }
 
 const isRecord = (v: unknown): v is Record<string, any> => !!v && typeof v === 'object' && !Array.isArray(v);
@@ -135,6 +153,22 @@ export function withValueAt(doc: any, path: string, value: unknown): any {
   return copy;
 }
 
+/** `doc` with the key at path `from` moved to path `to`, both `<field>.<key>`; nothing is mutated. */
+function withKeyMoved(doc: any, from: string, to: string): any {
+  const [parent, ...fromKey] = from.split('.');
+  const toKey = to.split('.').slice(1).join('.');
+  const container = doc?.[parent];
+  if (!isRecord(container)) return doc;
+  const moved = Object.fromEntries(Object.entries(container).map(([k, v]) => [k === fromKey.join('.') ? toKey : k, v]));
+  return { ...doc, [parent]: moved };
+}
+
+/** The documents as they will be once `collection`'s key renames are written. */
+export function withRenames(docs: any[], collection: string, renames: FieldRename[]): any[] {
+  const mine = renames.filter((r) => r.collection === collection);
+  return docs.map((doc) => mine.filter((r) => String(r.documentId) === String(doc._id)).reduce((d, r) => withKeyMoved(d, r.from, r.to), doc));
+}
+
 /** The documents as they will be once `collection`'s changes are written. */
 export function withChanges(docs: any[], collection: string, changes: FieldChange[]): any[] {
   const mine = changes.filter((c) => c.collection === collection);
@@ -204,12 +238,22 @@ export function planParameterIdUniqueness(data: MigrationData): MigrationPlan {
   const jobOfNode = new Map<string, string>();
   for (const wf of data.workflows) for (const n of wf.nodes ?? []) if (jobOfWorkflow.has(String(wf._id))) jobOfNode.set(String(n), jobOfWorkflow.get(String(wf._id))!);
   const jobIds = new Set<string>();
-  const legacyNodes: string[] = [];
+  const fieldRenames: FieldRename[] = [];
+  const legacyVersionNodes: string[] = [];
 
   /** Rewrites one node's answers and snapshot under `prefix`; returns how many fields changed. */
   const rewriteNode = (collection: 'workflownodes' | 'job_versions', documentId: unknown, prefix: string, n: any, moves: ReadonlyMap<string, string>, label: string): number => {
     let changed = 0;
-    if (isRecord(n.formData) && formDataIds(n.formData).some((id) => movedId(id, moves) !== undefined)) legacyNodes.push(label);
+    if (isRecord(n.formData)) {
+      const keys = formDataIds(n.formData).filter((id) => movedId(id, moves) !== undefined);
+      if (collection === 'job_versions' && keys.length > 0) legacyVersionNodes.push(label);
+      if (collection === 'workflownodes') {
+        for (const key of keys) {
+          fieldRenames.push({ collection, documentId, from: `${prefix}formData.${key}`, to: `${prefix}formData.${movedId(key, moves)}` });
+          changed += 1;
+        }
+      }
+    }
     for (const field of ['formData', 'parameterSnapshot'] as const) {
       if (!Array.isArray(n[field])) continue;
       n[field].forEach((entry: any, k: number) => {
@@ -284,20 +328,25 @@ export function planParameterIdUniqueness(data: MigrationData): MigrationPlan {
   const after = {
     parameterSets: withChanges(data.parameterSets, 'parametersets', written),
     services: withChanges(data.services, 'damplabservices', written),
-    nodes: withChanges(data.nodes, 'workflownodes', written)
+    nodes: withRenames(withChanges(data.nodes, 'workflownodes', written), 'workflownodes', fieldRenames)
   };
   const screening = screeningRunChanges(data, after, sortedJobs);
   changes.screening_runs.push(...screening.changes);
   counts.screeningRuns = screening.changes.length;
 
+  const duplicateIdsInSets = renames.filter((r) => idsOf(setsById.get(r.setId)).filter((id) => id === r.oldId).length > 1).map((r) => ({ setId: r.setId, setName: r.setName, id: r.oldId }));
+
   return {
     renames,
     overrides,
     changes: order.flatMap((collection) => changes[collection]),
+    fieldRenames,
     operations,
     counts,
     jobIds: sortedJobs,
     screeningRunsNotRestamped: screening.notRestamped,
-    legacyNodes
+    screeningRunsNoFingerprint: screening.noFingerprint,
+    legacyVersionNodes,
+    duplicateIdsInSets
   };
 }
